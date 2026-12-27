@@ -1,7 +1,7 @@
 import os
 import requests
 
-TOKEN = os.environ["BALE_TOKEN"]
+TOKEN = os.environ["BALETOKEN"]
 
 url = f"https://tapi.bale.ai/bot{TOKEN}/getMe"
 
