@@ -1,111 +1,143 @@
 
 import os
+import re
 import requests
 
-BALE_TOKEN = os.environ["BALETOKEN"]
-OPENAI_API_KEY = os.environ["OPENAI_API_KEY"]
-DRIVE_URL = os.environ["DRIVE_WEB_APP_URL"]
-DRIVE_KEY = os.environ["DRIVE_CONNECTOR_KEY"]
+# -------------------------------
+# 1. Read and clean secrets
+# -------------------------------
 
-CHAT_ID = "@eskansazemehrespadana"
+def get_secret(name):
+    value = os.environ.get(name, "")
+    value = re.sub(r"\s+", "", value)
+
+    if not value:
+        raise ValueError(f"Missing GitHub Secret: {name}")
+
+    return value
 
 
-def get_company_data():
-    response = requests.post(
-        DRIVE_URL,
-        json={"key": DRIVE_KEY},
-        timeout=60
+OPENAI_API_KEY = get_secret("OPENAI_API_KEY")
+BALETOKEN = get_secret("BALETOKEN")
+DRIVE_URL = os.environ.get("DRIVE_WEB_APP_URL", "").strip()
+DRIVE_KEY = get_secret("DRIVE_CONNECTOR_KEY")
+
+if not DRIVE_URL.startswith("https://"):
+    raise ValueError("Invalid DRIVE_WEB_APP_URL")
+
+# -------------------------------
+# 2. Read company information
+# -------------------------------
+
+drive_response = requests.post(
+    DRIVE_URL,
+    json={"key": DRIVE_KEY},
+    timeout=40
+)
+
+drive_response.raise_for_status()
+drive_data = drive_response.json()
+
+if not drive_data.get("success"):
+    raise Exception(
+        "Google Drive error: " +
+        str(drive_data.get("error", "Unknown error"))
     )
-    response.raise_for_status()
 
-    data = response.json()
+company_text = drive_data.get("company", "")
+project_text = drive_data.get("projects", "")
 
-    if not data.get("success"):
-        raise Exception("Google Drive error: " + str(data.get("error")))
+if not company_text:
+    raise Exception("Company information is empty")
 
-    return data
+# -------------------------------
+# 3. Generate Persian content
+# -------------------------------
 
+prompt = f"""
+تو دستیار تولید محتوای حرفه‌ای شرکت مهندسی و ساختمانی
+اسکان سازه مهر اسپادانا هستی.
 
-def generate_post(company_data):
-    prompt = f"""
-اطلاعات واقعی شرکت:
-{company_data['company']}
+اطلاعات شرکت:
+{company_text}
 
-اطلاعات پروژه‌های شرکت:
-{company_data['projects']}
+اطلاعات پروژه‌ها:
+{project_text}
 
-یک پست فارسی حرفه‌ای و جذاب برای کانال بله شرکت
-«اسکان سازه مهر اسپادانا» بنویس.
+یک پست فارسی حرفه‌ای برای کانال بله تولید کن.
 
-موضوع پست: معرفی شرکت و خدمات مهندسی و ساختمانی.
+موضوع پست:
+یک نکته آموزشی کاربردی در مهندسی عمران و ساختمان.
 
 قوانین:
-- فقط از اطلاعات ارائه‌شده استفاده کن.
-- هیچ پروژه، عدد، سابقه یا خدمتی را اختراع نکن.
-- متن کوتاه، روان و حرفه‌ای باشد.
-- از ایموجی محدود و مناسب استفاده کن.
-- در پایان یک دعوت کوتاه برای دنبال کردن کانال بنویس.
+- متن دقیق، مفید و قابل فهم باشد.
+- از اطلاعات واقعی شرکت استفاده کن.
+- اطلاعات پروژه‌ای را جعل نکن.
+- از ادعاهای فنی تأییدنشده خودداری کن.
+- متن کوتاه و مناسب کانال باشد.
+- از ایموجی محدود و حرفه‌ای استفاده کن.
+- در پایان نام شرکت و شعار آن را بیاور.
+- فقط متن نهایی پست را برگردان.
 """
 
-    response = requests.post(
-        "https://api.openai.com/v1/responses",
-        headers={
-            "Authorization": f"Bearer {OPENAI_API_KEY}",
-            "Content-Type": "application/json"
-        },
-        json={
-            "model": "gpt-6-luna",
-            "input": prompt
-        },
-        timeout=90
+openai_response = requests.post(
+    "https://api.openai.com/v1/responses",
+    headers={
+        "Authorization": "Bearer " + OPENAI_API_KEY,
+        "Content-Type": "application/json"
+    },
+    json={
+        "model": "gpt-6-luna",
+        "input": prompt,
+        "max_output_tokens": 700
+    },
+    timeout=90
+)
+
+if not openai_response.ok:
+    raise Exception(
+        "OpenAI error: " +
+        str(openai_response.status_code) +
+        " - " + openai_response.text[:1000]
     )
 
-    response.raise_for_status()
-    result = response.json()
+result = openai_response.json()
 
-    texts = []
+# Extract generated text
+post_text = ""
 
-    for item in result.get("output", []):
-        if item.get("type") == "message":
-            for content in item.get("content", []):
-                if content.get("type") == "output_text":
-                    texts.append(content.get("text", ""))
+for item in result.get("output", []):
+    for content in item.get("content", []):
+        if content.get("type") == "output_text":
+            post_text += content.get("text", "")
 
-    post_text = "\n".join(texts).strip()
+post_text = post_text.strip()
 
-    if not post_text:
-        raise Exception("OpenAI returned an empty post.")
+if not post_text:
+    raise Exception("OpenAI returned empty text")
 
-    return post_text
+# -------------------------------
+# 4. Send post to Bale
+# -------------------------------
 
+bale_url = (
+    f"https://tapi.bale.ai/bot{BALETOKEN}/sendMessage"
+)
 
-def send_to_bale(message):
-    url = f"https://tapi.bale.ai/bot{BALE_TOKEN}/sendMessage"
+bale_response = requests.post(
+    bale_url,
+    json={
+        "chat_id": "@eskansazemehrespadana",
+        "text": post_text
+    },
+    timeout=40
+)
 
-    response = requests.post(
-        url,
-        json={
-            "chat_id": CHAT_ID,
-            "text": message
-        },
-        timeout=30
-    )
+bale_response.raise_for_status()
 
-    response.raise_for_status()
-    result = response.json()
+bale_result = bale_response.json()
 
-    if not result.get("ok"):
-        raise Exception("Bale API error: " + str(result))
+if not bale_result.get("ok"):
+    raise Exception("Bale error: " + str(bale_result))
 
-    print("Post successfully sent to Bale.")
-
-
-if __name__ == "__main__":
-    print("Reading company information from Google Drive...")
-    company_data = get_company_data()
-
-    print("Generating a professional post...")
-    post = generate_post(company_data)
-
-    print("Sending post to Bale...")
-    send_to_bale(post)
+print("SUCCESS: Post sent to Bale.")
