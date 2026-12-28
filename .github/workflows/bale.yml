@@ -41,7 +41,7 @@ jobs:
       BALE_CHANNEL_ID: ${{ secrets.BALE_CHANNEL_ID }}
       DRIVE_WEB_APP_URL: ${{ secrets.DRIVE_WEB_APP_URL }}
       DRIVE_CONNECTOR_KEY: ${{ secrets.DRIVE_CONNECTOR_KEY }}
-      DRY_RUN: "true"
+      DRY_RUN: "false"
       POST_SLOT: ${{ inputs.slot }}
 
     steps:
