@@ -1,8 +1,35 @@
-
 name: Bale Auto Post
 
 on:
   workflow_dispatch:
+    inputs:
+      post_slot:
+        description: "Publication hour in Iran"
+        required: true
+        default: "08"
+        type: choice
+        options:
+          - "08"
+          - "11"
+          - "13"
+          - "16"
+          - "19"
+          - "21"
+
+  schedule:
+    - cron: '30 4 * * *'
+    - cron: '30 7 * * *'
+    - cron: '30 9 * * *'
+    - cron: '30 12 * * *'
+    - cron: '30 15 * * *'
+    - cron: '30 17 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bale-auto-post
+  cancel-in-progress: false
 
 jobs:
   publish:
@@ -12,7 +39,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Python
+      - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -20,12 +47,19 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install requests openai
+          pip install -r requirements.txt
 
-      - name: Send post to Bale
+      - name: Run Bale publisher
         env:
           BALETOKEN: ${{ secrets.BALETOKEN }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           DRIVE_WEB_APP_URL: ${{ secrets.DRIVE_WEB_APP_URL }}
           DRIVE_CONNECTOR_KEY: ${{ secrets.DRIVE_CONNECTOR_KEY }}
+
+          BALE_CHANNEL: "@eskansazemehrespadana"
+          OPENAI_TEXT_MODEL: "gpt-6.3-astra"
+
+          DRY_RUN: "true"
+          POST_SLOT: ${{ inputs.post_slot }}
+
         run: python send_post.py
