@@ -395,14 +395,11 @@ def get_news():
                 ).strip()
                 pub_date = item.findtext(
                     "pubDate", ""
-                ).strip()
-
-                if not title or not link:
-                    continue
+         description = re.sub(
+                    r"<[^>]+>", " ", description
+                )
 
                 description = re.sub(
-                    r"<[^>]+>", " ", description
-                )description = re.sub(
                     r"\s+", " ", description
                 ).strip()
 
