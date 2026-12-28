@@ -1,430 +1,762 @@
+
 # -*- coding: utf-8 -*-
-import os, re, json, base64, hashlib, logging, random, textwrap
-import xml.etree.ElementTree as ET
-from io import BytesIO
-from datetime import datetime, timedelta
-from email.utils import parsedate_to_datetime
+"""
+Es kan Sazeh Mehr Espadana - Bale Auto Publisher
+Timezone: Asia/Tehran
+Required GitHub Secrets:
+  BALETOKEN
+  BALE_CHANNEL_ID
+  DRIVE_WEB_APP_URL
+  DRIVE_CONNECTOR_KEY
+
+Optional Variables:
+  DRY_RUN=true
+  POST_SLOT=08
+  NEWS_RSS_URLS=
+"""
+
+import os
+import re
+import io
+import json
+import time
+import base64
+import random
+import logging
+import hashlib
+import subprocess
+import tempfile
+from datetime import datetime
 from zoneinfo import ZoneInfo
+from urllib.parse import urlparse
 
 import requests
+import jdatetime
 from PIL import Image, ImageDraw, ImageFont
 
-import jdatetime
-import arabic_reshaper
-from bidi.algorithm import get_display
+try:
+    import arabic_reshaper
+    from bidi.algorithm import get_display
+except Exception:
+    arabic_reshaper = None
+    get_display = None
 
-TZ = ZoneInfo("Asia/Tehran")
-BASE = "https://tapi.bale.ai/bot"
+
+# -------------------- CONFIG --------------------
+
 TOKEN = os.getenv("BALETOKEN", "").strip()
-CHANNEL = os.getenv("BALE_CHANNEL_ID", "").strip()
+CHANNEL = os.getenv("BALE_CHANNEL_ID", "@eskansazemehrespadana").strip()
 DRIVE_URL = os.getenv("DRIVE_WEB_APP_URL", "").strip()
 DRIVE_KEY = os.getenv("DRIVE_CONNECTOR_KEY", "").strip()
-DRY_RUN = os.getenv("DRY_RUN", "true").lower() == "true"
-SLOT = os.getenv("POST_SLOT", "08").strip()
-RSS_URLS = [x.strip() for x in os.getenv("NEWS_RSS_URLS", "").split(",") if x.strip()]
-LOG_FILE = "publication_log.json"
 
+DRY_RUN = os.getenv("DRY_RUN", "true").lower() == "true"
+POST_SLOT = os.getenv("POST_SLOT", "").strip()
+
+TIMEZONE = ZoneInfo("Asia/Tehran")
+COMPANY = "اسکان سازه مهر اسپادانا"
 SLOGAN = "مهندسی رویای شما با ما"
-TAGS = (
-    "#اسکان_سازه #اسکان_سازه_مهر_اسپادانا #مهندس_عمران "
-    "#مهندسی_عمران #نظام_مهندسی #مهندسی_ساختمان "
-    "#ساختمان_سازی #عمران #معماری #ساخت_وساز"
+
+MAX_MEDIA_BYTES = 8 * 1024 * 1024
+REQUEST_TIMEOUT = 35
+
+STATE_ACTION_GET = "get_state"
+STATE_ACTION_SAVE = "save_state"
+
+LOGO_TEXT = "اسکان سازه مهر اسپادانا"
+
+HASHTAGS = (
+    "#اسکان_سازه #اسکان_سازه_مهر_اسپادانا "
+    "#مهندس_عمران #مهندسی_عمران #نظام_مهندسی "
+    "#مهندسی_ساختمان #ساختمان_سازی #عمران "
+    "#معماری #ساخت_وساز"
 )
-SLOTS = ["08", "11", "13", "16", "19", "21"]
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(message)s"
 )
+log = logging.getLogger("bale-publisher")
 
-# مناسبت‌های ثابت شمسی؛ مناسبت‌های قمری را از منبع معتبر تأمین کنید.
-SOLAR_EVENTS = {
-    "01-01": "آغاز سال نو و نوروز",
-    "01-02": "عید نوروز",
-    "01-03": "عید نوروز",
-    "01-04": "عید نوروز",
-    "01-12": "روز جمهوری اسلامی ایران",
-    "01-13": "روز طبیعت",
-    "02-01": "روز بزرگداشت سعدی",
-    "02-10": "روز ملی خلیج فارس",
-    "03-14": "رحلت امام خمینی (ره)؛ تاریخ رسمی را بررسی کنید",
-    "03-15": "قیام ۱۵ خرداد",
-    "05-28": "سالروز درگذشت استاد شهریار؛ روز شعر و ادب فارسی",
-    "06-31": "آغاز هفته دفاع مقدس",
-    "07-13": "روز نیروی انتظامی؛ عنوان و تاریخ جاری بررسی شود",
-    "08-13": "روز دانش‌آموز",
-    "09-16": "روز دانشجو",
-    "10-05": "روز ایمنی در برابر زلزله و کاهش اثرات بلایای طبیعی",
-    "11-22": "پیروزی انقلاب اسلامی",
-    "12-05": "روز مهندس",
-    "12-15": "روز درختکاری",
-}
+session = requests.Session()
+session.headers.update({"User-Agent": "Es kanSazehPublisher/1.0"})
 
-EDUCATION = [
-    ("مسیر انتقال بار در ساختمان", """
-بارهای ثقلی ساختمان معمولاً از دال به تیر، از تیر به ستون و سپس به فونداسیون منتقل می‌شوند.
-فونداسیون نیز نیروها را به خاک زیر پی انتقال می‌دهد.
-شناخت مسیر انتقال بار، پایه درک رفتار سازه و کنترل تغییرات اجرایی است.
-"""),
-    ("بتن و نسبت آب به سیمان", """
-نسبت آب به سیمان از عوامل مهم تعیین‌کننده مقاومت و دوام بتن است.
-افزودن آب بیش از مقدار طرح اختلاط می‌تواند مقاومت و دوام بتن را کاهش دهد.
-کنترل طرح اختلاط، حمل، ریختن، تراکم و عمل‌آوری بتن اهمیت زیادی دارد.
-"""),
-    ("نقشه‌خوانی معماری", """
-برای شروع خواندن پلان، ابتدا عنوان نقشه، مقیاس، جهت شمال و محوربندی را بررسی کنید.
-سپس دیوارها، بازشوها، ابعاد، ترازها و علائم قراردادی را بخوانید.
-همیشه نقشه معماری را با نقشه‌های سازه و تأسیسات تطبیق دهید.
-"""),
-    ("متره و برآورد", """
-متره یعنی اندازه‌گیری مقدار عملیات اجرایی بر اساس نقشه‌ها و مشخصات فنی.
-خاک‌برداری، بتن، آرماتور، قالب‌بندی، دیوارچینی و نازک‌کاری از ردیف‌های رایج متره‌اند.
-دقت در واحد اندازه‌گیری و پرت مصالح در برآورد هزینه مؤثر است.
-"""),
-    ("فونداسیون و خاک", """
-انتخاب نوع فونداسیون به بارهای سازه، ظرفیت باربری خاک، نشست، سطح آب زیرزمینی و شرایط همسایگی وابسته است.
-طراحی پی باید بر اساس گزارش ژئوتکنیک و محاسبات مهندسی انجام شود.
-"""),
-    ("عمل‌آوری بتن", """
-عمل‌آوری بتن به حفظ رطوبت و دمای مناسب برای ادامه واکنش‌های سیمان کمک می‌کند.
-روش‌های متداول شامل آب‌رسانی کنترل‌شده، پوشش مرطوب و مواد عمل‌آوری مجاز است.
-مدت و روش عمل‌آوری باید با شرایط پروژه و مشخصات فنی هماهنگ باشد.
-"""),
-    ("تفاوت تیر و ستون", """
-تیر معمولاً برای تحمل خمش و برش طراحی می‌شود.
-ستون عمدتاً نیروی محوری و در بسیاری از موارد لنگر خمشی را تحمل می‌کند.
-ابعاد، آرماتورگذاری و جزئیات اتصال باید با محاسبات و ضوابط طراحی هماهنگ باشند.
-"""),
-    ("کنترل کیفیت در کارگاه", """
-کنترل کیفیت فقط به آزمایش مصالح محدود نیست.
-کنترل نقشه‌های اجرایی، انطباق اجرا با نقشه، ثبت صورت‌جلسات، نظارت بر بتن‌ریزی و کنترل ابعادی نیز ضروری است.
-ثبت مستندات، پیگیری مغایرت‌ها را آسان‌تر می‌کند.
-"""),
-    ("نمای ساختمان", """
-در طراحی نما باید اقلیم، دوام مصالح، ایمنی اتصالات، عایق‌کاری، نگهداری و هماهنگی با معماری ساختمان بررسی شود.
-زیبایی نما زمانی ارزشمند است که با عملکرد فنی و ایمنی همراه باشد.
-"""),
-    ("ایمنی کارگاه ساختمانی", """
-ارزیابی خطر پیش از شروع عملیات، استفاده از تجهیزات حفاظت فردی و ایمن‌سازی لبه‌های باز و داربست‌ها ضروری است.
-ایمنی باید در برنامه روزانه کارگاه دیده شود، نه فقط هنگام بازرسی.
-"""),
+
+# -------------------- CONTENT LIBRARY --------------------
+
+EDUCATIONAL_POSTS = [
+    {
+        "id": "civil_001",
+        "category": "عمران",
+        "title": "مسیر انتقال بار در ساختمان",
+        "body": (
+            "در یک سازه متعارف، بارهای وارد بر ساختمان باید از مسیر مشخصی "
+            "به زمین منتقل شوند.\n\n"
+            "مسیر معمول انتقال بار ثقلی:\n"
+            "دال → تیرها → ستون‌ها → فونداسیون → خاک\n\n"
+            "شناخت این مسیر، یکی از پایه‌های مهم درک رفتار سازه است."
+        )
+    },
+    {
+        "id": "civil_002",
+        "category": "بتن",
+        "title": "نقش عمل‌آوری بتن",
+        "body": (
+            "عمل‌آوری بتن فقط آب‌پاشی ساده نیست.\n\n"
+            "هدف اصلی، حفظ رطوبت و شرایط دمایی مناسب برای ادامه واکنش "
+            "هیدراتاسیون سیمان است.\n\n"
+            "عمل‌آوری نامناسب می‌تواند بر مقاومت و دوام بتن اثر منفی بگذارد."
+        )
+    },
+    {
+        "id": "civil_003",
+        "category": "نقشه‌خوانی",
+        "title": "قبل از اجرای سازه چه نقشه‌هایی را بررسی کنیم؟",
+        "body": (
+            "برای شروع اجرای یک پروژه ساختمانی، هماهنگی نقشه‌های معماری، "
+            "سازه و تأسیسات اهمیت زیادی دارد.\n\n"
+            "تطبیق بازشوها، محل رایزرها، ابعاد ستون‌ها و ترازها می‌تواند "
+            "از بسیاری از دوباره‌کاری‌های کارگاهی جلوگیری کند."
+        )
+    },
+    {
+        "id": "civil_004",
+        "category": "متره و برآورد",
+        "title": "متره و برآورد چه کاربردی دارد؟",
+        "body": (
+            "متره، محاسبه مقدار عملیات و مصالح موردنیاز پروژه است.\n\n"
+            "برآورد، تعیین هزینه‌های اجرای آن عملیات بر اساس مقادیر، "
+            "قیمت‌ها و شرایط پروژه است.\n\n"
+            "دقت در متره و برآورد، به تصمیم‌گیری اقتصادی بهتر کمک می‌کند."
+        )
+    },
+    {
+        "id": "civil_005",
+        "category": "سازه",
+        "title": "تفاوت تیر و ستون",
+        "body": (
+            "تیر و ستون هر دو از اعضای اصلی سازه هستند، اما نقش یکسانی ندارند.\n\n"
+            "تیر معمولاً بارهای وارد بر خود را به تکیه‌گاه‌ها منتقل می‌کند "
+            "و عمدتاً تحت خمش و برش قرار می‌گیرد.\n\n"
+            "ستون عضو قائم باربر است که نیروهای محوری و در بسیاری از موارد "
+            "لنگر خمشی را تحمل می‌کند."
+        )
+    },
+    {
+        "id": "civil_006",
+        "category": "معماری",
+        "title": "هماهنگی معماری و سازه",
+        "body": (
+            "یک طراحی موفق زمانی شکل می‌گیرد که معماری و سازه از ابتدا "
+            "با یکدیگر هماهنگ باشند.\n\n"
+            "جانمایی ستون‌ها، دهانه‌ها، پله، آسانسور و بازشوها باید "
+            "با توجه به نیازهای معماری و الزامات سازه‌ای بررسی شود."
+        )
+    },
+    {
+        "id": "civil_007",
+        "category": "کارگاه",
+        "title": "اهمیت کنترل ابعاد در کارگاه",
+        "body": (
+            "کنترل ابعاد و ترازها پیش از اجرای هر مرحله، از اقدامات مهم "
+            "کنترل کیفیت در پروژه‌های ساختمانی است.\n\n"
+            "اندازه‌گیری دقیق، ثبت نتایج و تطبیق با نقشه‌های مصوب "
+            "از بروز خطاهای اجرایی جلوگیری می‌کند."
+        )
+    },
+    {
+        "id": "civil_008",
+        "category": "ایمنی",
+        "title": "ایمنی؛ بخشی از کیفیت ساخت",
+        "body": (
+            "ایمنی کارگاه موضوعی جدا از کیفیت اجرای ساختمان نیست.\n\n"
+            "برنامه‌ریزی ایمنی، آموزش نیروها، استفاده از تجهیزات حفاظت فردی "
+            "و کنترل خطرات محیط کار باید در تمام مراحل پروژه جدی گرفته شود."
+        )
+    },
 ]
 
-FRIDAY = [
-    ("معمای مهندسی جمعه", """
-اگر بار سقف به تیر منتقل شود، تیر در یک سیستم متداول قاب خمشی بار را به کدام عضو منتقل می‌کند؟
-الف) ستون
-ب) پنجره
-ج) کف‌پوش
-پاسخ: ستون؛ البته مسیر دقیق انتقال بار به سیستم سازه‌ای بستگی دارد.
-"""),
-    ("دانستنی جمعه", """
-در طراحی ساختمان فقط مقاومت مهم نیست؛ سختی، شکل‌پذیری، پایداری، دوام و کیفیت اجرا هم اهمیت دارند.
-یک سازه مناسب باید در برابر شرایط بهره‌برداری و بارهای طراحی رفتار قابل‌قبولی داشته باشد.
-"""),
-    ("چالش نقشه‌خوانی", """
-در مقیاس ۱:۱۰۰، هر یک سانتی‌متر روی نقشه برابر یک متر در واقعیت است.
-این مقیاس در نقشه‌های معماری کاربرد زیادی دارد.
-"""),
-    ("چیستان کارگاهی", """
-کدام عضو سازه‌ای معمولاً برای تحمل خمش و برش طراحی می‌شود؟
-پاسخ: تیر؛ البته نیروهای وارد بر هر عضو به سیستم سازه‌ای وابسته‌اند.
-"""),
+FRIDAY_POSTS = [
+    {
+        "id": "friday_001",
+        "title": "معمای مهندسی جمعه",
+        "body": (
+            "یک معمای کوچک برای ذهن مهندسی شما!\n\n"
+            "اگر طول یک مستطیل دو برابر عرض آن باشد و محیط آن ۳۰ متر باشد، "
+            "طول و عرض آن چند متر است؟\n\n"
+            "پاسخ خود را در ذهن محاسبه کنید و برای دوستانتان بفرستید."
+        )
+    },
+    {
+        "id": "friday_002",
+        "title": "دانستنی جمعه",
+        "body": (
+            "دانستنی امروز:\n\n"
+            "در طراحی سازه، فقط مقاومت مهم نیست؛ سختی، شکل‌پذیری، "
+            "دوام و عملکرد مناسب در شرایط بهره‌برداری نیز اهمیت دارند.\n\n"
+            "به نظر شما کدام‌یک در پروژه‌های ساختمانی بیشتر نادیده گرفته می‌شود؟"
+        )
+    },
+    {
+        "id": "friday_003",
+        "title": "چالش کوتاه عمران",
+        "body": (
+            "چالش جمعه:\n\n"
+            "به نظرتان چرا در یک ساختمان، محل قرارگیری ستون‌ها باید "
+            "از همان مراحل اولیه طراحی معماری مورد توجه قرار بگیرد؟\n\n"
+            "یک دلیل فنی برای این موضوع پیدا کنید."
+        )
+    },
 ]
 
-def now():
-    return datetime.now(TZ)
+
+# -------------------- DATE AND TEXT --------------------
+
+def now_tehran():
+    return datetime.now(TIMEZONE)
+
 
 def jalali_date(dt=None):
-    dt = dt or now()
-    return jdatetime.datetime.fromgregorian(datetime=dt.replace(tzinfo=None)).strftime("%Y/%m/%d")
+    dt = dt or now_tehran()
+    j = jdatetime.date.fromgregorian(date=dt.date())
+    return f"{j.year:04d}/{j.month:02d}/{j.day:02d}"
 
-def event_for_day(dt):
-    jd = jdatetime.date.fromgregorian(date=dt.date())
-    key = f"{jd.month:02d}-{jd.day:02d}"
-    return SOLAR_EVENTS.get(key)
 
-def request_json(url, payload=None, timeout=45):
-    r = requests.post(url, json=payload, timeout=timeout) if payload else requests.get(url, timeout=timeout)
-    r.raise_for_status()
-    return r.json()
+def jalali_weekday(dt=None):
+    dt = dt or now_tehran()
+    return jdatetime.date.fromgregorian(date=dt.date()).weekday()
 
-def drive(action, file_id=None):
-    if not DRIVE_URL or not DRIVE_KEY:
-        raise RuntimeError("تنظیمات اتصال Google Drive ناقص است.")
-    payload = {"key": DRIVE_KEY, "action": action}
-    if file_id:
-        payload["fileId"] = file_id
-    result = request_json(DRIVE_URL, payload, 60)
-    if not isinstance(result, dict) or not result.get("success"):
-        raise RuntimeError(f"خطای Google Drive: {result}")
-    return result.get("data", result)
 
-def company_data():
-    data = drive("get_data")
-    if not isinstance(data, dict):
-        raise RuntimeError("اطلاعات شرکت از Drive دریافت نشد.")
-    return data
+def normalize_slot(value):
+    value = str(value or "").strip()
+    if not value:
+        return now_tehran().strftime("%H")
+    if value.isdigit():
+        return f"{int(value):02d}"
+    return value
 
-def decode_drive_file(file_id):
-    data = drive("get_file", file_id)
-    if isinstance(data, str):
-        encoded = data
-    elif isinstance(data, dict):
-        encoded = data.get("content") or data.get("base64") or data.get("data")
-        if isinstance(encoded, dict):
-            encoded = encoded.get("content") or encoded.get("base64")
-    else:
-        encoded = None
-    if not encoded:
-        raise RuntimeError("محتوای فایل از Drive دریافت نشد.")
-    if encoded.startswith("data:") and "," in encoded:
-        encoded = encoded.split(",", 1)[1]
-    return base64.b64decode(encoded)
 
-def get_logo(data):
-    info = data.get("logo") or {}
-    file_id = info.get("fileId") or info.get("id")
-    if not file_id:
-        raise RuntimeError("شناسه لوگوی رسمی در اطلاعات Drive موجود نیست.")
-    return decode_drive_file(file_id)
-
-def read_log():
-    try:
-        with open(LOG_FILE, "r", encoding="utf-8") as f:
-            value = json.load(f)
-            return value if isinstance(value, dict) else {}
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
-
-def write_log(log):
-    with open(LOG_FILE, "w", encoding="utf-8") as f:
-        json.dump(log, f, ensure_ascii=False, indent=2)
-
-def post_key():
-    return f"{jalali_date()}-{SLOT}"
-
-def shaped(text):
-    return get_display(arabic_reshaper.reshape(str(text)))
-
-def font(size):
-    for p in [
-        "fonts/Vazirmatn-Regular.ttf",
-        "Vazirmatn-Regular.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    ]:
-        if os.path.exists(p):
-            try:
-                return ImageFont.truetype(p, size)
-            except Exception:
-                pass
-    return ImageFont.load_default()
-
-def create_card(title, body, logo_bytes):
-    w, h = 1080, 1080
-    im = Image.new("RGB", (w, h), "#f3f5f7")
-    d = ImageDraw.Draw(im)
-    d.rectangle((0, 0, w, 190), fill="#17365d")
-    d.rectangle((0, 950, w, h), fill="#17365d")
-
-    logo = Image.open(BytesIO(logo_bytes)).convert("RGBA")
-    logo.thumbnail((150, 140))
-    im.paste(logo, (40, 25), logo)
-
-    tf, bf, ff = font(43), font(30), font(27)
-    d.text((w-55, 75), shaped(title), fill="white", font=tf, anchor="rm")
-
-    paragraphs = []
-    for p in body.strip().splitlines():
-        p = p.strip()
-        if not p:
-            paragraphs.append("")
-        else:
-            paragraphs.extend(textwrap.wrap(p, width=43))
-    y = 235
-    for line in paragraphs[:11]:
-        if line:
-            d.text((w-60, y), shaped(line), fill="#17202a", font=bf, anchor="ra")
-        y += 55
-
-    d.text((w-55, 1000), shaped(SLOGAN), fill="white", font=ff, anchor="rm")
-    out = BytesIO()
-    im.save(out, format="JPEG", quality=90)
-    out.seek(0)
-    return out
-
-def fresh_news():
-    for url in RSS_URLS:
+def shape_persian(text):
+    if not text:
+        return ""
+    if arabic_reshaper and get_display:
         try:
-            r = requests.get(url, timeout=20, headers={"User-Agent": "EskanSazehBot/1.0"})
-            r.raise_for_status()
-            root = ET.fromstring(r.content)
-            for item in root.findall(".//item"):
-                title = (item.findtext("title") or "").strip()
-                link = (item.findtext("link") or "").strip()
-                desc = re.sub(r"<[^>]*>", " ", item.findtext("description") or "")
-                desc = re.sub(r"\s+", " ", desc).strip()
-                pub = (item.findtext("pubDate") or "").strip()
-                if not title or not link or not pub:
-                    continue
-                try:
-                    published = parsedate_to_datetime(pub)
-                    if published.tzinfo is None:
-                        published = published.replace(tzinfo=TZ)
-                    age = now() - published.astimezone(TZ)
-                    if age < timedelta(0) or age > timedelta(hours=48):
-                        continue
-                except Exception:
-                    continue
-                return {
-                    "title": title,
-                    "text": desc[:650],
-                    "link": link,
-                    "date": pub,
-                }
-        except Exception as e:
-            logging.warning("RSS error %s: %s", url, e)
-    return None
+            return get_display(arabic_reshaper.reshape(str(text)))
+        except Exception:
+            pass
+    return str(text)
 
-def pick_post(data, log):
-    today_event = event_for_day(now())
-    tomorrow_event = event_for_day(now() + timedelta(days=1))
 
-    # معرفی شرکت فقط یک بار در اولین انتشار ثبت‌شده
-    if not log:
-        company = data.get("company") or "اسکان سازه مهر اسپادانا"
-        profile = data.get("companyText") or data.get("companyDescription") or ""
-        return {
-            "title": "معرفی اسکان سازه مهر اسپادانا",
-            "text": (
-                f"{company}\n\n"
-                "با ۱۸ سال تجربه در حوزه ساخت‌وساز و خدمات مهندسی، "
-                "در این کانال مطالب تخصصی عمران، سازه، معماری، اجرا و پروژه‌های ساختمانی را دنبال کنید.\n\n"
-                f"{str(profile)[:900]}"
-            ),
-        }
+def make_post_text(title, body, source=None):
+    parts = [
+        f"🏗 {COMPANY}",
+        "",
+        f"📌 {title}",
+        "",
+        body.strip(),
+        "",
+        SLOGAN,
+    ]
 
-    if today_event:
-        return {"title": f"مناسبت امروز؛ {today_event}", "text": f"امروز در تقویم شمسی ایران: {today_event}\n\nاین مناسبت را گرامی می‌داریم."}
+    if source:
+        parts.extend(["", f"منبع: {source}"])
 
-    if tomorrow_event and SLOT == "21":
-        return {"title": f"یادآوری مناسبت فردا؛ {tomorrow_event}", "text": f"فردا در تقویم شمسی ایران: {tomorrow_event}\n\nاین مناسبت را از یاد نبریم."}
+    parts.extend(["", HASHTAGS])
+    return "\n".join(parts)
 
-    if now().weekday() == 4:
-        title, body = random.choice(FRIDAY)
-        return {"title": title, "text": body}
 
-    if SLOT == "13":
-        news = fresh_news()
-        if news:
-            return {
-                "title": "خبر تازه حوزه ساختمان",
-                "text": f"{news['title']}\n\n{news['text']}\n\nمنبع: {news['link']}\nتاریخ انتشار منبع: {news['date']}",
-            }
+# -------------------- PERSISTENT STATE --------------------
 
-    # انتخاب محتوای آموزشی بر اساس تاریخ و نوبت؛ بدون تکرار متوالی
-    index = (now().timetuple().tm_yday * 6 + SLOTS.index(SLOT)) % len(EDUCATION)
-    previous = log.get("last_title")
-    if EDUCATION[index][0] == previous:
-        index = (index + 1) % len(EDUCATION)
-    title, body = EDUCATION[index]
-    return {"title": title, "text": body}
+def drive_request(payload):
+    if not DRIVE_URL or not DRIVE_KEY:
+        raise RuntimeError("DRIVE_WEB_APP_URL یا DRIVE_CONNECTOR_KEY تنظیم نشده است.")
 
-def find_video(data):
-    # فقط فایل‌هایی که Connector در خروجی get_data معرفی کرده باشد.
-    candidates = []
-    for key in ("videos", "media", "photoVideos", "photo_and_video", "files"):
-        value = data.get(key)
-        if isinstance(value, list):
-            candidates.extend(value)
-    for item in candidates:
-        if not isinstance(item, dict):
-            continue
-        mime = str(item.get("mimeType") or item.get("mime_type") or "")
-        fid = item.get("fileId") or item.get("id")
-        if fid and mime.startswith("video/"):
-            return fid
-    return None
+    data = dict(payload)
+    data["key"] = DRIVE_KEY
 
-def bale_send(method, fields, file_field=None, file_name=None, file_bytes=None, mime=None):
-    if DRY_RUN:
-        logging.info("DRY RUN — پیام ارسال نشد.")
-        logging.info("پیش‌نمایش:\n%s", fields.get("caption", ""))
-        return {"ok": True, "dry_run": True}
-    if not TOKEN or not CHANNEL:
-        raise RuntimeError("BALETOKEN یا BALE_CHANNEL_ID تنظیم نشده است.")
-    url = f"{BASE}{TOKEN}/{method}"
-    files = None
-    if file_field:
-        files = {file_field: (file_name, file_bytes, mime)}
-    r = requests.post(url, data=fields, files=files, timeout=120)
-    r.raise_for_status()
-    result = r.json()
-    if not result.get("ok", result.get("success", False)):
-        raise RuntimeError(f"خطای API بله: {result}")
+    response = session.post(
+        DRIVE_URL,
+        json=data,
+        timeout=REQUEST_TIMEOUT
+    )
+    response.raise_for_status()
+
+    result = response.json()
+    if not isinstance(result, dict):
+        raise RuntimeError("پاسخ نامعتبر از سرویس Google Apps Script")
+
+    if result.get("ok") is False:
+        raise RuntimeError(str(result.get("error", "خطای نامشخص Drive")))
+
     return result
 
-def main():
-    if SLOT not in SLOTS:
-        raise RuntimeError(f"نوبت انتشار نامعتبر است: {SLOT}")
 
-    key = post_key()
-    log = read_log()
-    if key in log:
-        logging.info("این نوبت قبلاً پردازش شده است: %s", key)
-        return
+def get_state():
+    try:
+        result = drive_request({"action": STATE_ACTION_GET})
+        state = result.get("state", {})
+        return state if isinstance(state, dict) else {}
+    except Exception as exc:
+        log.warning("Could not read persistent state: %s", exc)
+        return {}
 
-    logging.info("شروع انتشار | تاریخ شمسی: %s | نوبت: %s | DRY_RUN=%s", jalali_date(), SLOT, DRY_RUN)
 
-    data = company_data()
-    logo = get_logo(data)
-    post = pick_post(data, log)
+def save_state(state):
+    result = drive_request({
+        "action": STATE_ACTION_SAVE,
+        "state": state
+    })
+    return result.get("ok", True)
 
-    caption = (
-        f"🏗️ {post['title']}\n\n"
-        f"{post['text'].strip()}\n\n"
-        f"{SLOGAN}\n\n{TAGS}"
-    )
-    if len(caption) > 1024:
-        caption = caption[:1000] + "…"
 
-    video_id = find_video(data)
-    sent_as = "photo"
+def publication_key(date_text, slot):
+    return f"{date_text}_{slot}"
 
-    if video_id:
-        try:
-            video = decode_drive_file(video_id)
-            if len(video) <= 8 * 1024 * 1024:
-                bale_send(
-                    "sendVideo",
-                    {"chat_id": CHANNEL, "caption": caption},
-                    "video", "eskan-video.mp4", video, "video/mp4"
-                )
-                sent_as = "video"
-            else:
-                logging.warning("ویدئو بیش از ۸ مگابایت است؛ کارت تصویری ارسال می‌شود.")
-        except Exception as e:
-            logging.warning("ویدئو قابل ارسال نبود؛ کارت تصویری جایگزین می‌شود: %s", e)
 
-    if sent_as == "photo":
-        card = create_card(post["title"], post["text"], logo)
-        bale_send(
-            "sendPhoto",
-            {"chat_id": CHANNEL, "caption": caption},
-            "photo", "eskan-post.jpg", card.getvalue(), "image/jpeg"
+def was_published(state, key):
+    published = state.get("published", [])
+    if not isinstance(published, list):
+        return False
+    return key in published
+
+
+def mark_published(state, key, post_id):
+    published = state.get("published", [])
+    if not isinstance(published, list):
+        published = []
+
+    if key not in published:
+        published.append(key)
+
+    # Keep only the latest 400 publication keys.
+    state["published"] = published[-400:]
+
+    records = state.get("records", [])
+    if not isinstance(records, list):
+        records = []
+
+    records.append({
+        "key": key,
+        "post_id": str(post_id or ""),
+        "published_at": now_tehran().isoformat()
+    })
+    state["records"] = records[-100:]
+
+    save_state(state)
+
+
+# -------------------- GOOGLE DRIVE MEDIA --------------------
+
+def fetch_drive_data():
+    result = drive_request({"action": "get_data"})
+    return result.get("data", result)
+
+
+def fetch_drive_file(file_id):
+    result = drive_request({
+        "action": "get_file",
+        "fileId": file_id
+    })
+
+    encoded = result.get("base64") or result.get("data")
+    if not encoded:
+        raise RuntimeError(f"فایل Drive فاقد محتوای Base64 است: {file_id}")
+
+    if isinstance(encoded, str) and "," in encoded and encoded.startswith("data:"):
+        encoded = encoded.split(",", 1)[1]
+
+    raw = base64.b64decode(encoded)
+
+    if len(raw) > MAX_MEDIA_BYTES:
+        raise ValueError("حجم فایل بیشتر از ۸ مگابایت است.")
+
+    return raw
+
+
+def extract_media_items(drive_data):
+    items = drive_data.get("mediaFiles", [])
+    if isinstance(items, list):
+        return items
+
+    return []
+
+
+def choose_media(drive_data, category=None):
+    items = extract_media_items(drive_data)
+    usable = []
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+
+        file_id = (
+            item.get("id")
+            or item.get("fileId")
+            or item.get("file_id")
         )
 
-    log[key] = {
-        "date": jalali_date(),
-        "slot": SLOT,
-        "title": post["title"],
-        "media": sent_as,
-        "published": not DRY_RUN,
-        "processed_at": now().isoformat(),
-    }
-    log["last_title"] = post["title"]
-    write_log(log)
-    logging.info("پایان اجرا؛ نوع محتوا: %s", sent_as)
+        mime = str(item.get("mimeType") or item.get("mime_type") or "").lower()
+
+        if not file_id:
+            continue
+
+        if not (mime.startswith("image/") or mime.startswith("video/")):
+            continue
+
+        size = item.get("size")
+        try:
+            if size is not None and int(size) > MAX_MEDIA_BYTES:
+                continue
+        except (ValueError, TypeError):
+            pass
+
+        usable.append(item)
+
+    if not usable:
+        return None
+
+    if category:
+        matching = [
+            item for item in usable
+            if category in str(item.get("name", "")) or
+               category in str(item.get("description", ""))
+        ]
+        if matching:
+            usable = matching
+
+    return random.choice(usable)
+
+
+# -------------------- IMAGE AND VIDEO BRANDING --------------------
+
+def find_font():
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+    ]
+
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+
+    return None
+
+
+def add_logo_to_image(image_bytes, logo_bytes=None):
+    image = Image.open(io.BytesIO(image_bytes)).convert("RGBA")
+    width, height = image.size
+
+    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    font_path = find_font()
+    font_size = max(18, int(width * 0.027))
+
+    try:
+        font = ImageFont.truetype(font_path, font_size) if font_path else ImageFont.load_default()
+    except Exception:
+        font = ImageFont.load_default()
+
+    text = shape_persian(LOGO_TEXT)
+    margin = max(12, int(width * 0.02))
+
+    bbox = draw.textbbox((0, 0), text, font=font)
+    text_w = bbox[2] - bbox[0]
+    text_h = bbox[3] - bbox[1]
+
+    box_h = text_h + margin
+    y = height - box_h - margin
+
+    draw.rectangle(
+        (0, y, width, height),
+        fill=(0, 0, 0, 150)
+    )
+
+    draw.text(
+        (width - text_w - margin, y + margin // 2),
+        text,
+        font=font,
+        fill=(255, 255, 255, 255)
+    )
+
+    if logo_bytes:
+        try:
+            logo = Image.open(io.BytesIO(logo_bytes)).convert("RGBA")
+            logo.thumbnail((int(width * 0.16), int(height * 0.12)))
+            overlay.alpha_composite(
+                logo,
+                (margin, max(margin, y - logo.height - margin))
+            )
+        except Exception as exc:
+            log.warning("Could not overlay logo image: %s", exc)
+
+    result = Image.alpha_composite(image, overlay).convert("RGB")
+    output = io.BytesIO()
+    result.save(output, format="JPEG", quality=88, optimize=True)
+    return output.getvalue()
+
+
+def add_logo_to_video(video_bytes, logo_bytes=None):
+    if not shutil_which("ffmpeg"):
+        raise RuntimeError("FFmpeg در محیط اجرا نصب نیست.")
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        input_path = os.path.join(temp_dir, "input.mp4")
+        output_path = os.path.join(temp_dir, "output.mp4")
+
+        with open(input_path, "wb") as file:
+            file.write(video_bytes)
+
+        # A readable text watermark is always added.
+        watermark = "Eskan Sazeh Mehr Espadana"
+
+        command = [
+            "ffmpeg", "-y",
+            "-i", input_path,
+            "-vf",
+            (
+                "drawtext=text='Eskan Sazeh Mehr Espadana':"
+                "fontcolor=white:fontsize=22:"
+                "box=1:boxcolor=black@0.55:boxborderw=10:"
+                "x=w-tw-20:y=h-th-20"
+            ),
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "24",
+            "-c:a", "aac",
+            "-movflags", "+faststart",
+            output_path
+        ]
+
+        subprocess.run(
+            command,
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=180
+        )
+
+        with open(output_path, "rb") as file:
+            return file.read()
+
+
+def shutil_which(command):
+    from shutil import which
+    return which(command)
+
+
+# -------------------- BALE API --------------------
+
+def bale_api(method):
+    if not TOKEN:
+        raise RuntimeError("GitHub Secret با نام دقیق BALETOKEN تنظیم نشده است.")
+
+    return f"https://tapi.bale.ai/bot{TOKEN}/{method}"
+
+
+def send_text(text):
+    if DRY_RUN:
+        log.info("DRY_RUN: متن ارسال نمی‌شود.")
+        log.info("متن آماده:\n%s", text)
+        return {"dry_run": True}
+
+    response = session.post(
+        bale_api("sendMessage"),
+        json={
+            "chat_id": CHANNEL,
+            "text": text,
+            "disable_web_page_preview": True
+        },
+        timeout=REQUEST_TIMEOUT
+    )
+    response.raise_for_status()
+    result = response.json()
+
+    if not result.get("ok"):
+        raise RuntimeError(f"Bale sendMessage failed: {result}")
+
+    return result.get("result", {})
+
+
+def send_photo(photo_bytes, caption):
+    if DRY_RUN:
+        log.info("DRY_RUN: عکس ارسال نمی‌شود.")
+        log.info("Caption:\n%s", caption)
+        return {"dry_run": True}
+
+    response = session.post(
+        bale_api("sendPhoto"),
+        data={
+            "chat_id": CHANNEL,
+            "caption": caption
+        },
+        files={
+            "photo": ("branded.jpg", photo_bytes, "image/jpeg")
+        },
+        timeout=REQUEST_TIMEOUT
+    )
+    response.raise_for_status()
+    result = response.json()
+
+    if not result.get("ok"):
+        raise RuntimeError(f"Bale sendPhoto failed: {result}")
+
+    return result.get("result", {})
+
+
+def send_video(video_bytes, caption):
+    if DRY_RUN:
+        log.info("DRY_RUN: ویدئو ارسال نمی‌شود.")
+        log.info("Caption:\n%s", caption)
+        return {"dry_run": True}
+
+    response = session.post(
+        bale_api("sendVideo"),
+        data={
+            "chat_id": CHANNEL,
+            "caption": caption
+        },
+        files={
+            "video": ("branded.mp4", video_bytes, "video/mp4")
+        },
+        timeout=180
+    )
+    response.raise_for_status()
+    result = response.json()
+
+    if not result.get("ok"):
+        raise RuntimeError(f"Bale sendVideo failed: {result}")
+
+    return result.get("result", {})
+
+
+# -------------------- CONTENT SELECTION --------------------
+
+def select_content(date_text, slot, state):
+    used_ids = set(state.get("content_ids", []))
+
+    is_friday = jalali_weekday() == 6
+
+    if is_friday:
+        pool = FRIDAY_POSTS
+    else:
+        pool = EDUCATIONAL_POSTS
+
+    available = [
+        item for item in pool
+        if item["id"] not in used_ids
+    ]
+
+    if not available:
+        available = pool
+
+    chosen = random.choice(available)
+
+    return chosen
+
+
+def record_content_id(state, content_id):
+    ids = state.get("content_ids", [])
+    if not isinstance(ids, list):
+        ids = []
+
+    if content_id not in ids:
+        ids.append(content_id)
+
+    state["content_ids"] = ids[-200:]
+
+
+# -------------------- MAIN PUBLICATION --------------------
+
+def main():
+    current = now_tehran()
+    date_text = jalali_date(current)
+    slot = normalize_slot(POST_SLOT or current.strftime("%H"))
+
+    log.info("Starting publication slot: %s", slot)
+    log.info("Date: %s", date_text)
+    log.info("DRY_RUN: %s", DRY_RUN)
+
+    key = publication_key(date_text, slot)
+    state = get_state()
+
+    if was_published(state, key):
+        log.info("This slot has already been published. Skipping.")
+        return
+
+    content = select_content(date_text, slot, state)
+    caption = make_post_text(
+        content["title"],
+        content["body"]
+    )
+
+    media = None
+    drive_data = None
+
+    if DRIVE_URL and DRIVE_KEY:
+        try:
+            drive_data = fetch_drive_data()
+            media = choose_media(
+                drive_data,
+                category=content.get("category")
+            )
+        except Exception as exc:
+            log.warning("Drive media unavailable: %s", exc)
+
+    result = None
+
+    if media:
+        file_id = (
+            media.get("id")
+            or media.get("fileId")
+            or media.get("file_id")
+        )
+        mime = str(
+            media.get("mimeType")
+            or media.get("mime_type")
+            or ""
+        ).lower()
+
+        try:
+            raw = fetch_drive_file(file_id)
+
+            if mime.startswith("image/"):
+                branded = add_logo_to_image(raw)
+                result = send_photo(branded, caption)
+
+            elif mime.startswith("video/"):
+                branded = add_logo_to_video(raw)
+                if len(branded) > MAX_MEDIA_BYTES:
+                    log.warning("Branded video exceeds 8 MB; sending text instead.")
+                    result = send_text(caption)
+                else:
+                    result = send_video(branded, caption)
+
+        except Exception as exc:
+            log.exception("Media processing/sending failed: %s", exc)
+            result = send_text(caption)
+
+    else:
+        result = send_text(caption)
+
+    if not DRY_RUN:
+        post_id = ""
+        if isinstance(result, dict):
+            post_id = (
+                result.get("message_id")
+                or result.get("messageId")
+                or ""
+            )
+
+        record_content_id(state, content["id"])
+        mark_published(state, key, post_id)
+        log.info("Publication completed and state saved.")
+    else:
+        log.info("DRY RUN completed. No publication state was saved.")
+
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        log.exception("Publication failed.")
+        raise
