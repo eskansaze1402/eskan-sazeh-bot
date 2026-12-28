@@ -17,19 +17,12 @@ on:
           - "21"
 
   schedule:
-    - cron: '30 4 * * *'
-    - cron: '30 7 * * *'
-    - cron: '30 9 * * *'
-    - cron: '30 12 * * *'
-    - cron: '30 15 * * *'
-    - cron: '30 17 * * *'
-
-permissions:
-  contents: read
-
-concurrency:
-  group: bale-auto-post
-  cancel-in-progress: false
+    - cron: "30 4 * * *"
+    - cron: "30 7 * * *"
+    - cron: "30 9 * * *"
+    - cron: "30 12 * * *"
+    - cron: "30 15 * * *"
+    - cron: "30 17 * * *"
 
 jobs:
   publish:
@@ -42,24 +35,37 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.11"
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run Bale publisher
+      - name: Set publication slot
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "POST_SLOT=${{ inputs.post_slot }}" >> $GITHUB_ENV
+          else
+            HOUR=$(date -u +%H)
+            case "$HOUR" in
+              04) SLOT="08" ;;
+              07) SLOT="11" ;;
+              09) SLOT="13" ;;
+              12) SLOT="16" ;;
+              15) SLOT="19" ;;
+              17) SLOT="21" ;;
+              *) SLOT="08" ;;
+            esac
+            echo "POST_SLOT=$SLOT" >> $GITHUB_ENV
+          fi
+
+      - name: Publish
         env:
           BALETOKEN: ${{ secrets.BALETOKEN }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          BALE_CHANNEL_ID: ${{ secrets.BALE_CHANNEL_ID }}
           DRIVE_WEB_APP_URL: ${{ secrets.DRIVE_WEB_APP_URL }}
           DRIVE_CONNECTOR_KEY: ${{ secrets.DRIVE_CONNECTOR_KEY }}
-
-          BALE_CHANNEL: "@eskansazemehrespadana"
-          OPENAI_TEXT_MODEL: "gpt-6.3-astra"
-
+          NEWS_RSS_URLS: ${{ vars.NEWS_RSS_URLS }}
           DRY_RUN: "true"
-          POST_SLOT: ${{ inputs.post_slot }}
-
-        run: python send_post.py
+        run: |
+          python send_post.py
