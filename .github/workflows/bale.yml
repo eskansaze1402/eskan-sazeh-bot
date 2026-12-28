@@ -24,10 +24,16 @@ on:
     - cron: "30 15 * * *"
     - cron: "30 17 * * *"
 
+permissions:
+  contents: read
+
+concurrency:
+  group: bale-auto-publication
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -37,14 +43,29 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install dependencies
+      - name: Restore publication history
+        uses: actions/cache@v4
+        with:
+          path: publication_log.json
+          key: bale-history-${{ github.run_id }}
+          restore-keys: |
+            bale-history-
+
+      - name: Install system font
         run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-dejavu-core
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
           pip install -r requirements.txt
 
       - name: Set publication slot
+        shell: bash
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "POST_SLOT=${{ inputs.post_slot }}" >> $GITHUB_ENV
+            echo "POST_SLOT=${{ inputs.post_slot }}" >> "$GITHUB_ENV"
           else
             HOUR=$(date -u +%H)
             case "$HOUR" in
@@ -54,18 +75,25 @@ jobs:
               12) SLOT="16" ;;
               15) SLOT="19" ;;
               17) SLOT="21" ;;
-              *) SLOT="08" ;;
+              *) echo "Unexpected UTC hour: $HOUR"; exit 1 ;;
             esac
-            echo "POST_SLOT=$SLOT" >> $GITHUB_ENV
+            echo "POST_SLOT=$SLOT" >> "$GITHUB_ENV"
           fi
 
-      - name: Publish
+      - name: Publish to Bale
         env:
           BALETOKEN: ${{ secrets.BALETOKEN }}
           BALE_CHANNEL_ID: ${{ secrets.BALE_CHANNEL_ID }}
           DRIVE_WEB_APP_URL: ${{ secrets.DRIVE_WEB_APP_URL }}
           DRIVE_CONNECTOR_KEY: ${{ secrets.DRIVE_CONNECTOR_KEY }}
           NEWS_RSS_URLS: ${{ vars.NEWS_RSS_URLS }}
-          DRY_RUN: "true"
+          DRY_RUN: "false"
         run: |
           python send_post.py
+
+      - name: Save publication history
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: publication_log.json
+          key: bale-history-${{ github.run_id }}
