@@ -1,0 +1,67 @@
+name: Bale One Hour Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bale-one-hour-test
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    env:
+      BALETOKEN: ${{ secrets.BALETOKEN }}
+      BALE_CHANNEL_ID: ${{ secrets.BALE_CHANNEL_ID }}
+      DRIVE_WEB_APP_URL: ${{ secrets.DRIVE_WEB_APP_URL }}
+      DRIVE_CONNECTOR_KEY: ${{ secrets.DRIVE_CONNECTOR_KEY }}
+      DRY_RUN: "false"
+      POST_SLOT: "TEST-ONE-HOUR"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Check secrets
+        run: |
+          python - <<'PY'
+          import os
+          required = [
+              "BALETOKEN",
+              "BALE_CHANNEL_ID",
+              "DRIVE_WEB_APP_URL",
+              "DRIVE_CONNECTOR_KEY"
+          ]
+          missing = [x for x in required if not os.getenv(x)]
+          if missing:
+              raise SystemExit("Missing secrets: " + ", ".join(missing))
+          print("All required secrets are available.")
+          PY
+
+      - name: Wait one hour
+        run: |
+          echo "Publication will start after 60 minutes."
+          sleep 3600
+
+      - name: Publish to Bale
+        run: python send_post.py
