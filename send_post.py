@@ -202,7 +202,9 @@ EDUCATIONAL_POSTS = [
 ۴. فونداسیون
 ۵. خاک زیر پی
 
-شناخت این مسیر یکی از اصول پایه در طراحی سازه است.
+شناخت این مسیر یکی از اصول پایه در طراحی س
+
+ازه است.
 
 نکته مهندسی:
 قطع یا تغییر نامناسب هر عضو باربر می‌تواند مسیر انتقال بار را مختل کند.
@@ -395,11 +397,16 @@ def get_news():
                 ).strip()
                 pub_date = item.findtext(
                     "pubDate", ""
-         description = re.sub(
+                ).strip()
+
+                if not title or not link:
+                    continue
+
+                description = re.sub(
                     r"<[^>]+>", " ", description
                 )
 
-                description = re.sub(
+description = re.sub(
                     r"\s+", " ", description
                 ).strip()
 
@@ -600,7 +607,9 @@ def publish_photo(image_file, caption):
     response = requests.post(
         url,
         data={
-            "chat_id": CHANNEL_ID,
+            "chat_id": CHANN
+
+EL_ID,
             "caption": caption
         },
         files={
@@ -661,7 +670,7 @@ def main():
     hashtags = HASHTAGS.strip()
 
     caption = (
-        f"🏗 {post['title']}\n\n"
+        f"🏗️ {post['title']}\n\n"
         f"{post['text'].strip()}\n\n"
         f"{SLOGAN}\n\n"
         f"{hashtags}"
@@ -693,5 +702,6 @@ def main():
     )
 
 
-if __name__ == "__main__":
+if name == "__main__":
     main()
+
