@@ -1,17 +1,20 @@
+# -*- coding: utf-8 -*-
+
 import os
 import re
 import json
 import base64
 import hashlib
 import logging
-import tempfile
+import random
 import textwrap
-import requests
 import xml.etree.ElementTree as ET
 
 from io import BytesIO
 from datetime import datetime
 from zoneinfo import ZoneInfo
+
+import requests
 from PIL import Image, ImageDraw, ImageFont
 
 try:
@@ -21,18 +24,24 @@ except ImportError:
 
 
 # =====================================================
-# CONFIGURATION
+# 1. CONFIGURATION
 # =====================================================
 
 TIMEZONE = ZoneInfo("Asia/Tehran")
 
 BALE_TOKEN = os.getenv("BALETOKEN", "").strip()
+CHANNEL_ID = os.getenv("BALE_CHANNEL_ID", "").strip()
+
 DRIVE_URL = os.getenv("DRIVE_WEB_APP_URL", "").strip()
 DRIVE_KEY = os.getenv("DRIVE_CONNECTOR_KEY", "").strip()
 
 DRY_RUN = os.getenv("DRY_RUN", "true").lower() == "true"
 
-CHANNEL_ID = os.getenv("BALE_CHANNEL_ID", "").strip()
+POST_SLOT = os.getenv("POST_SLOT", "08").strip()
+
+LOG_FILE = "publication_log.json"
+
+VALID_SLOTS = ["08", "11", "13", "16", "19", "21"]
 
 NEWS_RSS_URLS = [
     x.strip()
@@ -40,7 +49,7 @@ NEWS_RSS_URLS = [
     if x.strip()
 ]
 
-LOG_FILE = "publication_log.json"
+SLOGAN = "مهندسی رویای شما با ما"
 
 HASHTAGS = """
 #اسکان_سازه
@@ -55,9 +64,6 @@ HASHTAGS = """
 #ساخت_وساز
 """
 
-SLOGAN = "مهندسی رویای شما با ما"
-
-
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(message)s"
@@ -65,17 +71,20 @@ logging.basicConfig(
 
 
 # =====================================================
-# DATE
+# 2. DATE AND TIME
 # =====================================================
 
 def get_now():
+
     return datetime.now(TIMEZONE)
 
 
 def get_date():
+
     now = get_now()
 
     if jdatetime:
+
         return jdatetime.datetime.fromgregorian(
             datetime=now.replace(tzinfo=None)
         ).strftime("%Y/%m/%d")
@@ -84,39 +93,74 @@ def get_date():
 
 
 def get_weekday():
+
     return get_now().weekday()
 
 
 # =====================================================
-# PUBLICATION LOG
+# 3. PUBLICATION LOG
 # =====================================================
 
 def load_log():
+
     try:
-        with open(LOG_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
+
+        with open(LOG_FILE, "r", encoding="utf-8") as file:
+
+            data = json.load(file)
+
+            if isinstance(data, dict):
+                return data
+
+    except FileNotFoundError:
+        pass
+
+    except Exception as error:
+
+        logging.warning(
+            "Log loading error: %s",
+            error
+        )
+
+    return {}
 
 
 def save_log(data):
-    with open(LOG_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+
+    temporary = LOG_FILE + ".tmp"
+
+    with open(temporary, "w", encoding="utf-8") as file:
+
+        json.dump(
+            data,
+            file,
+            ensure_ascii=False,
+            indent=2
+        )
+
+    os.replace(temporary, LOG_FILE)
 
 
 def make_post_id(slot):
+
     raw = f"{get_date()}-{slot}"
-    return hashlib.sha256(raw.encode()).hexdigest()
+
+    return hashlib.sha256(
+        raw.encode("utf-8")
+    ).hexdigest()
 
 
 # =====================================================
-# GOOGLE DRIVE CONNECTOR
+# 4. GOOGLE DRIVE CONNECTOR
 # =====================================================
 
 def drive_request(action="get_data", file_id=None):
 
     if not DRIVE_URL or not DRIVE_KEY:
-        raise RuntimeError("Drive credentials are missing.")
+
+        raise RuntimeError(
+            "Google Drive credentials are missing."
+        )
 
     payload = {
         "key": DRIVE_KEY,
@@ -124,6 +168,7 @@ def drive_request(action="get_data", file_id=None):
     }
 
     if file_id:
+
         payload["fileId"] = file_id
 
     response = requests.post(
@@ -136,36 +181,65 @@ def drive_request(action="get_data", file_id=None):
 
     result = response.json()
 
-    if not result.get("success"):
+    if not isinstance(result, dict):
+
         raise RuntimeError(
-            result.get("error", "Drive request failed")
+            "Invalid Google Drive response."
+        )
+
+    if not result.get("success"):
+
+        raise RuntimeError(
+            result.get("error", "Google Drive request failed.")
         )
 
     return result.get("data", {})
 
 
 def get_company_data():
-    try:
-        return drive_request("get_data")
-    except Exception as e:
-        logging.error("Drive error: %s", e)
-        return {}
+
+    data = drive_request("get_data")
+
+    if not isinstance(data, dict) or not data:
+
+        raise RuntimeError(
+            "Company data could not be loaded."
+        )
+
+    return data
 
 
-def get_logo(data):
+# =====================================================
+# 5. COMPANY LOGO
+# =====================================================
 
-    logo = data.get("logo")
+def get_logo(company_data):
 
-    if not isinstance(logo, dict):
-        return None
+    logo_info = company_data.get("logo")
 
-    file_id = logo.get("fileId")
+    if not isinstance(logo_info, dict):
+
+        raise RuntimeError(
+            "Company logo information is missing."
+        )
+
+    file_id = (
+        logo_info.get("fileId")
+        or logo_info.get("id")
+    )
 
     if not file_id:
-        return None
 
-    try:
-        result = drive_request("get_file", file_id)
+        raise RuntimeError(
+            "Company logo file ID is missing."
+        )
+
+    result = drive_request(
+        "get_file",
+        file_id
+    )
+
+    if isinstance(result, dict):
 
         encoded = (
             result.get("content")
@@ -173,26 +247,53 @@ def get_logo(data):
             or result.get("data")
         )
 
-        if not encoded:
-            return None
+    elif isinstance(result, str):
+
+        encoded = result
+
+    else:
+
+        encoded = None
+
+    if isinstance(encoded, dict):
+
+        encoded = (
+            encoded.get("content")
+            or encoded.get("base64")
+        )
+
+    if not encoded:
+
+        raise RuntimeError(
+            "Logo data was not returned by Drive."
+        )
+
+    if encoded.startswith("data:") and "," in encoded:
+
+        encoded = encoded.split(",", 1)[1]
+
+    try:
 
         return base64.b64decode(encoded)
 
-    except Exception as e:
-        logging.error("Logo download failed: %s", e)
-        return None
+    except Exception as error:
+
+        raise RuntimeError(
+            f"Logo decoding failed: {error}"
+        )
 
 
 # =====================================================
-# CONTENT
+# 6. EDUCATIONAL CONTENT
 # =====================================================
 
 EDUCATIONAL_POSTS = [
 
     {
         "title": "مسیر انتقال بار در ساختمان",
+
         "text": """
-در یک ساختمان، بارها باید از اجزای بالایی به زمین منتقل شوند.
+در ساختمان، بارها باید از اجزای بالایی به زمین منتقل شوند.
 
 مسیر معمول انتقال بار ثقلی:
 
@@ -202,17 +303,16 @@ EDUCATIONAL_POSTS = [
 ۴. فونداسیون
 ۵. خاک زیر پی
 
-شناخت این مسیر یکی از اصول پایه در طراحی س
-
-ازه است.
+شناخت مسیر انتقال بار یکی از اصول مهم مهندسی سازه است.
 
 نکته مهندسی:
-قطع یا تغییر نامناسب هر عضو باربر می‌تواند مسیر انتقال بار را مختل کند.
+تغییر یا حذف نامناسب اعضای باربر می‌تواند رفتار سازه را مختل کند.
 """
     },
 
     {
         "title": "بتن چیست؟",
+
         "text": """
 بتن یکی از پرکاربردترین مصالح ساختمانی است.
 
@@ -223,114 +323,123 @@ EDUCATIONAL_POSTS = [
 ۳. سنگدانه ریز
 ۴. سنگدانه درشت
 
-نسبت اختلاط، کیفیت مصالح، تراکم و عمل‌آوری بر مقاومت و دوام بتن اثر دارند.
+کیفیت مصالح، نسبت آب به سیمان، تراکم و عمل‌آوری بر مقاومت بتن اثر دارند.
 
 نکته:
-افزودن بی‌رویه آب به مخلوط بتن می‌تواند مقاومت و دوام آن را کاهش دهد.
+افزودن بی‌رویه آب به بتن می‌تواند مقاومت و دوام آن را کاهش دهد.
 """
     },
 
     {
-        "title": "شناخت نقشه پلان",
-        "text": """
-پلان معماری، نمای افقی ساختمان پس از برش فرضی در ارتفاع مشخص است.
+        "title": "نقشه خوانی ساختمان",
 
-در نقشه پلان معمولاً موارد زیر دیده می‌شود:
+        "text": """
+پلان معماری نمایش افقی ساختمان در یک تراز مشخص است.
+
+در نقشه پلان موارد زیر دیده می‌شوند:
 
 ۱. دیوارها
 ۲. درها و پنجره‌ها
 ۳. ابعاد فضاها
-۴. راه‌پله
-۵. مبلمان و تجهیزات
-۶. اندازه‌گذاری
+۴. راه پله
+۵. ستون‌ها
+۶. اندازه گذاری
 
-برای نقشه‌خوانی دقیق، ابتدا باید مقیاس و علائم نقشه را بشناسیم.
+برای شروع نقشه خوانی ابتدا مقیاس و علائم نقشه را بشناسید.
 """
     },
 
     {
-        "title": "متره و برآورد چیست؟",
+        "title": "متره و برآورد",
+
         "text": """
-متره به معنای اندازه‌گیری و محاسبه مقدار عملیات اجرایی ساختمان است.
+متره یعنی اندازه گیری مقدار عملیات اجرایی ساختمان.
 
-در متره معمولاً مقدار موارد زیر محاسبه می‌شود:
+موارد مهم در متره:
 
-۱. خاک‌برداری
-۲. بتن‌ریزی
+۱. خاک برداری
+۲. بتن ریزی
 ۳. آرماتوربندی
-۴. قالب‌بندی
+۴. قالب بندی
 ۵. دیوارچینی
-۶. نازک‌کاری
+۶. نازک کاری
 
-برآورد هزینه با استفاده از مقادیر متره و قیمت‌های مربوط انجام می‌شود.
+برآورد هزینه با استفاده از مقادیر متره و قیمت های مربوط انجام می شود.
 """
     },
 
     {
         "title": "وظیفه فونداسیون",
+
         "text": """
-فونداسیون وظیفه انتقال نیروهای سازه به زمین را بر عهده دارد.
+فونداسیون وظیفه انتقال نیروهای سازه به زمین را دارد.
 
-انتخاب نوع پی به عوامل مختلفی وابسته است:
+انتخاب نوع پی به عوامل زیر وابسته است:
 
-۱. بارهای وارد بر ساختمان
-۲. مشخصات ژئوتکنیکی خاک
+۱. بارهای ساختمان
+۲. مشخصات خاک
 ۳. سطح آب زیرزمینی
 ۴. شرایط همسایگی
-۵. محدودیت‌های اجرایی
+۵. محدودیت های اجرایی
 
-طراحی پی باید بر اساس محاسبات و ضوابط معتبر انجام شود.
+طراحی پی باید بر اساس محاسبات مهندسی و گزارش ژئوتکنیک انجام شود.
 """
     },
 
     {
-        "title": "اهمیت عمل‌آوری بتن",
+        "title": "عمل آوری بتن",
+
         "text": """
-عمل‌آوری بتن برای حفظ رطوبت و فراهم کردن شرایط مناسب هیدراتاسیون سیمان انجام می‌شود.
+عمل آوری بتن برای حفظ رطوبت و فراهم کردن شرایط مناسب هیدراتاسیون سیمان انجام می شود.
 
-روش‌های متداول:
+روش های متداول:
 
-۱. آب‌پاشی کنترل‌شده
+۱. آب رسانی کنترل شده
 ۲. پوشش مرطوب
-۳. استفاده از پوشش‌های مناسب
-۴. مواد عمل‌آوری مجاز
+۳. مواد عمل آوری مجاز
 
-مدت و روش عمل‌آوری باید با توجه به شرایط پروژه و مشخصات فنی تعیین شود.
+عمل آوری صحیح به افزایش دوام و دستیابی به مقاومت مورد انتظار بتن کمک می کند.
 """
     },
 
     {
         "title": "تفاوت تیر و ستون",
+
         "text": """
-تیر و ستون دو عضو مهم سازه‌ای هستند.
+تیر و ستون از اعضای اصلی سازه هستند.
 
 تیر:
-معمولاً بارهای عمود بر محور طولی خود را تحمل می‌کند و تحت خمش و برش قرار می‌گیرد.
+معمولاً تحت خمش و برش قرار می گیرد.
 
 ستون:
-عمدتاً نیروی محوری و در بسیاری از موارد لنگر خمشی را تحمل می‌کند.
+عمدتاً نیروی محوری و در بسیاری از موارد لنگر خمشی را تحمل می کند.
 
-طراحی هر دو عضو باید بر اساس ترکیب بارها و ضوابط آیین‌نامه‌ای انجام شود.
+طراحی این اعضا باید بر اساس ضوابط معتبر مهندسی انجام شود.
 """
     }
 
 ]
 
 
+# =====================================================
+# 7. FRIDAY CONTENT
+# =====================================================
+
 FRIDAY_POSTS = [
 
     {
         "title": "معمای مهندسی جمعه",
+
         "text": """
 یک ساختمان سه طبقه را تصور کنید.
 
-اگر بار سقف به تیر منتقل شود، تیر بار را به کدام اعضا منتقل می‌کند؟
+اگر بار سقف به تیر منتقل شود، تیر معمولاً بار را به کدام اعضا منتقل می کند؟
 
-الف) ستون‌ها
-ب) پنجره‌ها
-ج) دیوارهای غیرسازه‌ای
+الف) ستون ها
+ب) پنجره ها
+ج) کف پوش ها
 
-پاسخ درست: معمولاً ستون‌ها یا اعضای باربر دیگر، بسته به سیستم سازه‌ای.
+پاسخ: ستون ها یا دیگر اعضای باربر، بسته به سیستم سازه ای.
 
 جمعه مهندسی مبارک!
 """
@@ -338,27 +447,29 @@ FRIDAY_POSTS = [
 
     {
         "title": "دانستنی مهندسی",
+
         "text": """
-آیا می‌دانستید؟
+آیا می دانستید؟
 
-در طراحی ساختمان، فقط مقاومت مصالح مهم نیست.
+در طراحی ساختمان فقط مقاومت اهمیت ندارد.
 
-سختی، شکل‌پذیری، پایداری، دوام و کیفیت اجرا نیز نقش اساسی دارند.
+سختی، شکل پذیری، پایداری، دوام و کیفیت اجرا نیز اهمیت دارند.
 
-یک سازه خوب باید علاوه بر مقاومت، رفتار قابل‌قبولی در شرایط مختلف داشته باشد.
+یک سازه خوب باید رفتار مناسبی در شرایط مختلف داشته باشد.
 """
     },
 
     {
-        "title": "چالش نقشه‌خوانی",
+        "title": "چالش نقشه خوانی",
+
         "text": """
-در نقشه معماری، مقیاس ۱:۱۰۰ یعنی چه؟
+مقیاس ۱:۱۰۰ در نقشه یعنی چه؟
 
-یعنی هر یک سانتی‌متر روی نقشه معادل یک متر در واقعیت است.
+هر یک سانتی متر روی نقشه معادل یک متر در واقعیت است.
 
-این مقیاس یکی از مقیاس‌های متداول نقشه‌های معماری است.
+این مقیاس یکی از مقیاس های متداول نقشه های معماری است.
 
-جمعه‌تان خوش!
+جمعه خوشی داشته باشید!
 """
     }
 
@@ -366,7 +477,7 @@ FRIDAY_POSTS = [
 
 
 # =====================================================
-# RSS NEWS
+# 8. RSS NEWS
 # =====================================================
 
 def get_news():
@@ -374,6 +485,7 @@ def get_news():
     for url in NEWS_RSS_URLS:
 
         try:
+
             response = requests.get(
                 url,
                 timeout=20,
@@ -384,34 +496,49 @@ def get_news():
 
             response.raise_for_status()
 
-            root = ET.fromstring(response.content)
+            root = ET.fromstring(
+                response.content
+            )
 
             items = root.findall(".//item")
 
             for item in items:
 
-                title = item.findtext("title", "").strip()
-                link = item.findtext("link", "").strip()
-                description = item.findtext(
-                    "description", ""
+                title = (
+                    item.findtext("title") or ""
                 ).strip()
-                pub_date = item.findtext(
-                    "pubDate", ""
+
+                link = (
+                    item.findtext("link") or ""
+                ).strip()
+
+                description = (
+                    item.findtext("description") or ""
+                ).strip()
+
+                pub_date = (
+                    item.findtext("pubDate") or ""
                 ).strip()
 
                 if not title or not link:
+
                     continue
 
                 description = re.sub(
-                    r"<[^>]+>", " ", description
+                    r"<[^>]+>",
+                    " ",
+                    description
                 )
 
-description = re.sub(
-                    r"\s+", " ", description
+                description = re.sub(
+                    r"\s+",
+                    " ",
+                    description
                 ).strip()
 
                 if len(description) > 700:
-                    description = description[:700] + "..."
+
+                    description = description[:697] + "..."
 
                 return {
                     "title": title,
@@ -420,50 +547,105 @@ description = re.sub(
                     "date": pub_date
                 }
 
-        except Exception as e:
+        except Exception as error:
+
             logging.warning(
-                "RSS source unavailable: %s | %s",
+                "RSS error %s: %s",
                 url,
-                e
+                error
             )
 
     return None
 
 
 # =====================================================
-# POST GENERATION
+# 9. COMPANY INTRODUCTION
 # =====================================================
 
-def choose_post(slot):
+def company_intro(company_data):
 
-    weekday = get_weekday()
+    company_name = (
+        company_data.get("company")
+        or "اسکان سازه مهر اسپادانا"
+    )
 
-    if weekday == 4:
-        import random
+    text = f"""
+{company_name}
+
+به کانال رسمی اسکان سازه مهر اسپادانا خوش آمدید.
+
+ما در این کانال مطالب تخصصی و کاربردی حوزه عمران و ساختمان را منتشر می کنیم.
+
+موضوعات کانال:
+
+• مهندسی عمران و سازه
+• طراحی و اجرای ساختمان
+• بتن و سازه های بتنی
+• نقشه خوانی
+• متره و برآورد
+• معماری و طراحی داخلی
+• معرفی پروژه های ساختمانی
+• اخبار و مقررات صنعت ساختمان
+
+مهندسی رویای شما با ما
+"""
+
+    return {
+        "title": "معرفی اسکان سازه مهر اسپادانا",
+        "text": text
+    }
+
+
+# =====================================================
+# 10. POST SELECTION
+# =====================================================
+
+def choose_post(slot, company_data):
+
+    log = load_log()
+
+    if not log:
+
+        return company_intro(company_data)
+
+    if get_weekday() == 4:
+
         return random.choice(FRIDAY_POSTS)
 
     if slot == "13":
+
         news = get_news()
 
         if news:
+
             return {
-                "title": "خبر روز حوزه ساختمان",
-                "text": (
-                    f"📰 {news['title']}\n\n"
-                    f"{news['description']}\n\n"
-                    f"منبع خبر:\n{news['link']}\n"
-                    f"تاریخ منبع: {news['date']}"
-                )
+                "title": "خبر حوزه ساختمان",
+
+                "text": f"""
+📰 {news['title']}
+
+{news['description']}
+
+منبع:
+{news['link']}
+
+تاریخ منبع:
+{news['date']}
+"""
             }
 
-    index = {
+    indexes = {
+
         "08": 0,
         "11": 1,
         "13": 2,
         "16": 3,
         "19": 4,
         "21": 5
-    }.get(slot, 0)
+
+    }
+
+    index = indexes.get(slot, 0)
 
     return EDUCATIONAL_POSTS[
         index % len(EDUCATIONAL_POSTS)
@@ -471,28 +653,43 @@ def choose_post(slot):
 
 
 # =====================================================
-# IMAGE GENERATION
+# 11. FONT
 # =====================================================
 
 def get_font(size):
 
     paths = [
+
         "fonts/Vazirmatn-Regular.ttf",
+
         "Vazirmatn-Regular.ttf",
+
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
     ]
 
     for path in paths:
+
         if os.path.exists(path):
+
             try:
-                return ImageFont.truetype(path, size)
+
+                return ImageFont.truetype(
+                    path,
+                    size
+                )
+
             except Exception:
                 pass
 
     return ImageFont.load_default()
 
 
-def create_card(title, body, logo_bytes=None):
+# =====================================================
+# 12. IMAGE CARD
+# =====================================================
+
+def create_card(title, body, logo_bytes):
 
     width = 1080
     height = 1080
@@ -506,68 +703,100 @@ def create_card(title, body, logo_bytes=None):
     draw = ImageDraw.Draw(image)
 
     draw.rectangle(
-        (0, 0, width, 180),
+        (0, 0, width, 185),
         fill="#17365d"
     )
 
-    title_font = get_font(54)
-    body_font = get_font(35)
-    small_font = get_font(25)
-
-    draw.text(
-        (width - 65, 65),
-        title,
-        fill="white",
-        font=title_font,
-        anchor="ra"
+    draw.rectangle(
+        (0, 955, width, 1080),
+        fill="#17365d"
     )
 
-    lines = textwrap.wrap(body.strip(), width=36)
+    title_font = get_font(48)
+    body_font = get_font(31)
+    footer_font = get_font(25)
 
-    y = 250
+    title_lines = textwrap.wrap(
+        title,
+        width=25
+    )
 
-    for line in lines[:15]:
+    y = 50
+
+    for line in title_lines[:2]:
 
         draw.text(
             (width - 65, y),
             line,
-            fill="#17202a",
-            font=body_font,
+            fill="white",
+            font=title_font,
             anchor="ra"
         )
 
+        y += 60
+
+    lines = []
+
+    for paragraph in body.strip().splitlines():
+
+        if not paragraph.strip():
+
+            lines.append("")
+
+        else:
+
+            lines.extend(
+                textwrap.wrap(
+                    paragraph.strip(),
+                    width=43
+                )
+            )
+
+    y = 235
+
+    for line in lines[:11]:
+
+        if line:
+
+            draw.text(
+                (width - 65, y),
+                line,
+                fill="#17202a",
+                font=body_font,
+                anchor="ra"
+            )
+
         y += 55
 
-    draw.rectangle(
-        (0, 965, width, 1080),
-        fill="#17365d"
-    )
-
     draw.text(
-        (width - 60, 1000),
+        (width - 60, 995),
         SLOGAN,
         fill="white",
-        font=small_font,
+        font=footer_font,
         anchor="ra"
     )
 
-    if logo_bytes:
+    try:
 
-        try:
-            logo = Image.open(
-                BytesIO(logo_bytes)
-            ).convert("RGBA")
+        logo = Image.open(
+            BytesIO(logo_bytes)
+        ).convert("RGBA")
 
-            logo.thumbnail((180, 130))
+        logo.thumbnail(
+            (170, 135)
+        )
 
-            image.paste(
-                logo,
-                (55, 20),
-                logo
-            )
+        image.paste(
+            logo,
+            (45, 22),
+            logo
+        )
 
-        except Exception as e:
-            logging.warning("Logo overlay failed: %s", e)
+    except Exception as error:
+
+        raise RuntimeError(
+            f"Logo overlay failed: {error}"
+        )
 
     output = BytesIO()
 
@@ -583,21 +812,35 @@ def create_card(title, body, logo_bytes=None):
 
 
 # =====================================================
-# BALE API
+# 13. BALE PUBLISHER
 # =====================================================
 
 def publish_photo(image_file, caption):
 
     if DRY_RUN:
-        logging.info("DRY RUN: Photo not sent.")
-        logging.info(caption)
+
+        logging.info(
+            "DRY RUN: No message sent."
+        )
+
+        logging.info(
+            "Caption preview:\n%s",
+            caption
+        )
+
         return True
 
     if not BALE_TOKEN:
-        raise RuntimeError("BALETOKEN is missing.")
+
+        raise RuntimeError(
+            "BALETOKEN is missing."
+        )
 
     if not CHANNEL_ID:
-        raise RuntimeError("BALE_CHANNEL_ID is missing.")
+
+        raise RuntimeError(
+            "BALE_CHANNEL_ID is missing."
+        )
 
     url = (
         f"https://tapi.bale.ai/bot"
@@ -607,9 +850,7 @@ def publish_photo(image_file, caption):
     response = requests.post(
         url,
         data={
-            "chat_id": CHANN
-
-EL_ID,
+            "chat_id": CHANNEL_ID,
             "caption": caption
         },
         files={
@@ -626,54 +867,75 @@ EL_ID,
 
     result = response.json()
 
-    if not result.get("ok", result.get("success", False)):
-        raise RuntimeError(str(result))
+    if not result.get(
+        "ok",
+        result.get("success", False)
+    ):
+
+        raise RuntimeError(
+            f"Bale API error: {result}"
+        )
 
     return True
 
 
 # =====================================================
-# MAIN
+# 14. MAIN
 # =====================================================
 
 def main():
 
-    slot = os.getenv("POST_SLOT", "08").strip()
+    if POST_SLOT not in VALID_SLOTS:
 
-    if slot not in ["08", "11", "13", "16", "19", "21"]:
-        raise RuntimeError("Invalid publication slot.")
+        raise RuntimeError(
+            f"Invalid publication slot: {POST_SLOT}"
+        )
 
-    post_id = make_post_id(slot)
+    post_id = make_post_id(
+        POST_SLOT
+    )
 
     log = load_log()
 
     if post_id in log:
-        logging.info("This post was already processed.")
+
+        logging.info(
+            "This publication slot has already been processed."
+        )
+
         return
+
+    logging.info(
+        "Starting publication slot: %s",
+        POST_SLOT
+    )
+
+    logging.info(
+        "Date: %s",
+        get_date()
+    )
+
+    logging.info(
+        "DRY_RUN: %s",
+        DRY_RUN
+    )
 
     company_data = get_company_data()
 
-    if not company_data:
-        raise RuntimeError(
-            "Company data could not be loaded from Drive."
-        )
+    logo = get_logo(
+        company_data
+    )
 
-    logo = get_logo(company_data)
-
-    if not logo:
-        raise RuntimeError(
-            "Official company logo unavailable. Publication cancelled."
-        )
-
-    post = choose_post(slot)
-
-    hashtags = HASHTAGS.strip()
+    post = choose_post(
+        POST_SLOT,
+        company_data
+    )
 
     caption = (
         f"🏗️ {post['title']}\n\n"
         f"{post['text'].strip()}\n\n"
         f"{SLOGAN}\n\n"
-        f"{hashtags}"
+        f"{HASHTAGS}"
     )
 
     card = create_card(
@@ -688,20 +950,32 @@ def main():
     )
 
     log[post_id] = {
+
         "date": get_date(),
-        "slot": slot,
+
+        "slot": POST_SLOT,
+
         "title": post["title"],
-        "published": not DRY_RUN
+
+        "dry_run": DRY_RUN,
+
+        "published": not DRY_RUN,
+
+        "processed_at": get_now().isoformat()
+
     }
 
     save_log(log)
 
     logging.info(
-        "Process completed: %s",
-        post["title"]
+        "Process completed successfully."
     )
 
 
-if name == "__main__":
-    main()
+# =====================================================
+# 15. EXECUTION
+# =====================================================
 
+if __name__ == "__main__":
+
+    main()
