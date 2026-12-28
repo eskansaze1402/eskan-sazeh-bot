@@ -1,143 +1,185 @@
-
 import os
 import re
+import sys
+import json
+import base64
 import requests
+from datetime import datetime, timezone
 
-# -------------------------------
-# 1. Read and clean secrets
-# -------------------------------
+# ---------------- CONFIG ----------------
 
-def get_secret(name):
-    value = os.environ.get(name, "")
-    value = re.sub(r"\s+", "", value)
+TIMEZONE = "Asia/Tehran"
+BALE_API = "https://tapi.bale.ai/bot"
+OPENAI_API = "https://api.openai.com/v1/responses"
 
+BALE_CHANNEL = os.getenv(
+    "BALE_CHANNEL",
+    "@eskansazemehrespadana"
+)
+
+DRY_RUN = os.getenv("DRY_RUN", "true").lower() == "true"
+
+HASHTAGS = """
+#اسکان_سازه
+#اسکان_سازه_مهر_اسپادانا
+#مهندس_عمران
+#مهندسی_عمران
+#نظام_مهندسی
+#مهندسی_ساختمان
+#ساختمان_سازی
+#عمران
+#معماری
+#ساخت_وساز
+"""
+
+# ---------------- SECRETS ----------------
+
+def secret(name):
+    value = os.getenv(name, "").strip()
     if not value:
-        raise ValueError(f"Missing GitHub Secret: {name}")
-
+        raise RuntimeError(f"GitHub Secret is missing: {name}")
     return value
 
 
-OPENAI_API_KEY = get_secret("OPENAI_API_KEY")
-BALETOKEN = get_secret("BALETOKEN")
-DRIVE_URL = os.environ.get("DRIVE_WEB_APP_URL", "").strip()
-DRIVE_KEY = get_secret("DRIVE_CONNECTOR_KEY")
+BALE_TOKEN = secret("BALETOKEN")
+OPENAI_KEY = secret("OPENAI_API_KEY")
+DRIVE_URL = secret("DRIVE_WEB_APP_URL")
+DRIVE_KEY = secret("DRIVE_CONNECTOR_KEY")
 
-if not DRIVE_URL.startswith("https://"):
-    raise ValueError("Invalid DRIVE_WEB_APP_URL")
+# ---------------- GOOGLE DRIVE ----------------
 
-# -------------------------------
-# 2. Read company information
-# -------------------------------
-
-drive_response = requests.post(
-    DRIVE_URL,
-    json={"key": DRIVE_KEY},
-    timeout=40
-)
-
-drive_response.raise_for_status()
-drive_data = drive_response.json()
-
-if not drive_data.get("success"):
-    raise Exception(
-        "Google Drive error: " +
-        str(drive_data.get("error", "Unknown error"))
+def drive_request(payload):
+    response = requests.post(
+        DRIVE_URL,
+        json={"key": DRIVE_KEY, **payload},
+        timeout=60
     )
+    response.raise_for_status()
 
-company_text = drive_data.get("company", "")
-project_text = drive_data.get("projects", "")
+    result = response.json()
 
-if not company_text:
-    raise Exception("Company information is empty")
+    if not result.get("success"):
+        raise RuntimeError(
+            "Google Drive error: " + str(result.get("error"))
+        )
 
-# -------------------------------
-# 3. Generate Persian content
-# -------------------------------
+    return result.get("data", {})
 
-prompt = f"""
-تو دستیار تولید محتوای حرفه‌ای شرکت مهندسی و ساختمانی
-اسکان سازه مهر اسپادانا هستی.
 
-اطلاعات شرکت:
-{company_text}
+def get_company_data():
+    data = drive_request({"action": "get_data"})
+
+    company = data.get("company", "")
+    projects = data.get("projectsText", "")
+
+    if not company:
+        raise RuntimeError(
+            "Company information was not received from Google Drive."
+        )
+
+    return data, company, projects
+
+
+# ---------------- OPENAI TEXT ----------------
+
+def generate_post(company, projects, slot):
+    prompt = f"""
+تو نویسنده و مدیر محتوای تخصصی شرکت ساختمانی
+«اسکان سازه مهر اسپادانا» هستی.
+
+شعار شرکت:
+مهندسی رویای شما با ما
+
+اطلاعات رسمی شرکت:
+{company}
 
 اطلاعات پروژه‌ها:
-{project_text}
+{projects}
 
-یک پست فارسی حرفه‌ای برای کانال بله تولید کن.
-
-موضوع پست:
-یک نکته آموزشی کاربردی در مهندسی عمران و ساختمان.
+موضوع این نوبت انتشار:
+{slot}
 
 قوانین:
-- متن دقیق، مفید و قابل فهم باشد.
-- از اطلاعات واقعی شرکت استفاده کن.
-- اطلاعات پروژه‌ای را جعل نکن.
-- از ادعاهای فنی تأییدنشده خودداری کن.
-- متن کوتاه و مناسب کانال باشد.
-- از ایموجی محدود و حرفه‌ای استفاده کن.
-- در پایان نام شرکت و شعار آن را بیاور.
-- فقط متن نهایی پست را برگردان.
+1. فقط اطلاعات معتبر و قابل اتکا بنویس.
+2. مطلب آموزشی باید ساده، دقیق و کاربردی باشد.
+3. از ادعاهای تبلیغاتی غیرواقعی خودداری کن.
+4. متن فارسی روان و مناسب کانال بله باشد.
+5. عنوان جذاب و متن منظم داشته باش.
+6. در پایان، شعار شرکت را درج کن.
+7. هشتگ‌های ثابت شرکت را در انتهای متن قرار بده.
+8. اگر اطلاعات کافی نیست، مطلب عمومی و آموزشی بنویس.
+9. خبر روز یا مناسبت تأییدنشده جعل نکن.
+
+متن نهایی پست را تولید کن.
 """
 
-openai_response = requests.post(
-    "https://api.openai.com/v1/responses",
-    headers={
-        "Authorization": "Bearer " + OPENAI_API_KEY,
-        "Content-Type": "application/json"
-    },
-    json={
-        "model": "gpt-6-luna",
-        "input": prompt,
-        "max_output_tokens": 700
-    },
-    timeout=90
-)
-
-if not openai_response.ok:
-    raise Exception(
-        "OpenAI error: " +
-        str(openai_response.status_code) +
-        " - " + openai_response.text[:1000]
+    response = requests.post(
+        OPENAI_API,
+        headers={
+            "Authorization": f"Bearer {OPENAI_KEY}",
+            "Content-Type": "application/json"
+        },
+        json={
+            "model": os.getenv(
+                "OPENAI_TEXT_MODEL",
+                "gpt-6.3-astra"
+            ),
+            "input": prompt,
+            "max_output_tokens": 900
+        },
+        timeout=120
     )
 
-result = openai_response.json()
+    response.raise_for_status()
+    result = response.json()
 
-# Extract generated text
-post_text = ""
+    text = result.get("output_text", "")
 
-for item in result.get("output", []):
-    for content in item.get("content", []):
-        if content.get("type") == "output_text":
-            post_text += content.get("text", "")
+    if not text:
+        for item in result.get("output", []):
+            for content in item.get("content", []):
+                if content.get("type") == "output_text":
+                    text += content.get("text", "")
 
-post_text = post_text.strip()
+    if not text.strip():
+        raise RuntimeError("OpenAI returned an empty response.")
 
-if not post_text:
-    raise Exception("OpenAI returned empty text")
+    return text.strip()
 
-# -------------------------------
-# 4. Send post to Bale
-# -------------------------------
 
-bale_url = (
-    f"https://tapi.bale.ai/bot{BALETOKEN}/sendMessage"
-)
+# ---------------- LOGO ----------------
 
-bale_response = requests.post(
-    bale_url,
-    json={
-        "chat_id": "@eskansazemehrespadana",
-        "text": post_text
-    },
-    timeout=40
-)
+def get_logo_file(data):
+    logo = data.get("logo") or {}
+    file_id = logo.get("fileId")
 
-bale_response.raise_for_status()
+    if not file_id:
+        raise RuntimeError(
+            "Official company logo was not found. Publishing stopped."
+        )
 
-bale_result = bale_response.json()
+    result = drive_request({
+        "action": "get_file",
+        "fileId": file_id
+    })
 
-if not bale_result.get("ok"):
-    raise Exception("Bale error: " + str(bale_result))
+    # Supports common base64 field names.
+    encoded = (
+        result.get("base64")
+        or result.get("contentBase64")
+        or result.get("data")
+    )
 
-print("SUCCESS: Post sent to Bale.")
+    if isinstance(encoded, dict):
+        encoded = (
+            encoded.get("base64")
+            or encoded.get("contentBase64")
+        )
+
+    if not encoded:
+        raise RuntimeError(
+            "Logo file content was not returned by Drive."
+        )
+
+    try:
+        image_bytes = base64.b6
