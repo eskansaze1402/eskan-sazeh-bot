@@ -1120,30 +1120,26 @@ def get_media(post, data, state, logo_bytes):
     raw = download_image(found["url"])
     branded = add_logo(raw, logo_bytes)
 
-    credit = (
-        f"منبع تصویر: Wikimedia Commons\n"
-        f"عنوان اثر: {found['title']}\n"
-        f"وضعیت مجوز: {found.get('license_status', 'مشخص نیست')}\n"
-        f"اطلاعات مجوز ثبت‌شده: {found.get('license') or 'در صفحه اثر مشخص نشده'}\n"
-        f"لینک مجوز: {found.get('license_url') or 'ثبت نشده'}\n"
-        f"صفحه اثر: {found['page']}"
+    # Do not expose Wikimedia licensing details or technical metadata in the
+    # public caption. The selected image's metadata remains internal to logs.
+    logging.info(
+        "Image selected for publication; licensing metadata retained internally only."
     )
-    if found.get("artist"):
-        credit += f"\nپدیدآورنده: {found['artist']}"
-
-    return branded, credit, None
+    return branded, "", None
 
 
 # =========================================================
 # 13. CAPTION AND BALE
 # =========================================================
 
-def caption(post, credit):
+def caption(post, credit=None):
+    # Image licensing metadata, file IDs, URLs, author credits and technical
+    # identifiers are deliberately kept out of the public channel caption.
+    # Keep the editorial source for news posts, but never append image credits.
     parts = [
         f"🏗 {post['title']}",
         (post.get("body") or "").strip(),
         (post.get("source") or "").strip(),
-        credit,
         SLOGAN,
         HASHTAGS
     ]
