@@ -486,21 +486,78 @@ def get_logo(data):
 
 def commons_image(query):
     """
-    Search Commons using the subject query.
-    Accept CC0, Public Domain, CC BY and CC BY-SA.
-    Reject NonCommercial and NoDerivatives licenses.
+    جست‌وجوی تصویر مرتبط در Wikimedia Commons.
+    فقط CC0، Public Domain و خانواده CC BY پذیرفته می‌شوند.
+    مجوزهای NC و ND و تصاویر نامرتبط رد می‌شوند.
     """
 
-    if not query or not query.strip():
+    if not query or not str(query).strip():
         return None
 
     api_url = "https://commons.wikimedia.org/w/api.php"
+    original = str(query).strip()
+    normalized = original.lower()
 
-    search_queries = [
-        query.strip(),
-        query.strip() + " architecture",
-        query.strip() + " building"
+    # برای مناسبت‌ها و موضوعات فارسی، عبارت‌های انگلیسی دقیق‌تر جست‌وجو می‌شوند.
+    profiles = [
+        (("موسیقی", "موسیقی ایرانی", "روز ملی موسیقی"),
+         [
+             "Iranian traditional music instruments",
+             "Persian classical music musicians",
+             "Persian musical instruments tar setar santur",
+             "Iran traditional music performance"
+         ],
+         ("music", "musical", "musician", "instrument", "iranian",
+          "persian", "tar", "setar", "santur", "santoor", "ney",
+          "kamancheh", "oud", "daf")),
+        (("معماری", "معماری جهان"),
+         ["Iranian architecture", "contemporary architecture building",
+          "modern architectural design"],
+         ("architecture", "architectural", "building", "iranian",
+          "design", "facade")),
+        (("ساختمان", "ساخت و ساز", "عمران", "مهندسی"),
+         ["civil engineering construction site", "building construction",
+          "structural engineering building"],
+         ("construction", "building", "engineering", "civil",
+          "concrete", "structure", "site")),
+        (("بتن", "میلگرد", "سازه بتنی"),
+         ["reinforced concrete construction", "concrete structure engineering",
+          "reinforcing steel concrete"],
+         ("concrete", "reinforced", "cement", "rebar", "steel", "structure")),
+        (("نقشه", "نقشه خوانی", "پلان"),
+         ["architectural blueprint drawing", "structural engineering drawing",
+          "building floor plan"],
+         ("blueprint", "drawing", "plan", "architectural", "structural")),
+        (("نورپردازی", "دکوراسیون", "معماری داخلی"),
+         ["interior architectural lighting design", "modern interior architecture",
+          "interior design materials"],
+         ("interior", "lighting", "architecture", "design", "room")),
+        (("مسکن", "املاک", "آپارتمان"),
+         ["Iran residential apartment buildings", "Tehran apartment buildings",
+          "modern residential architecture"],
+         ("residential", "apartment", "housing", "building", "tehran", "iran")),
+        (("صبح", "طلوع"),
+         ["sunrise modern architecture building", "sunrise city skyline"],
+         ("sunrise", "sun", "morning", "skyline", "building", "city")),
     ]
+
+    search_queries = []
+    relevance_terms = ()
+
+    for persian_terms, queries, terms in profiles:
+        if any(term in normalized for term in persian_terms):
+            search_queries.extend(queries)
+            relevance_terms = terms
+            break
+
+    if not search_queries:
+        # برای عبارت‌های انگلیسی، عبارت اصلی را نگه می‌داریم.
+        # برای مناسبت‌های فارسی ناشناخته، فقط همان عنوان را جست‌وجو می‌کنیم
+        # و تصویر عمومی ساختمان را به‌عنوان جایگزین تحمیل نمی‌کنیم.
+        search_queries = [original]
+
+    # حذف عبارت‌های تکراری با حفظ ترتیب
+    search_queries = list(dict.fromkeys(search_queries))
 
     candidates = []
     seen_urls = set()
@@ -512,9 +569,10 @@ def commons_image(query):
             "generator": "search",
             "gsrsearch": search_query,
             "gsrnamespace": 6,
-            "gsrlimit": 30,
+            "gsrlimit": 40,
             "prop": "imageinfo",
-            "iiprop": "url|extmetadata"
+            "iiprop": "url|extmetadata",
+            "iiurlwidth": 1600
         }
 
         try:
@@ -524,14 +582,11 @@ def commons_image(query):
                 timeout=30
             )
             response.raise_for_status()
-
-            pages = response.json().get(
-                "query", {}
-            ).get("pages", {})
-
+            pages = response.json().get("query", {}).get("pages", {})
         except Exception as exc:
             logging.warning(
-                "Wikimedia search error: %s",
+                "Wikimedia search error for '%s': %s",
+                search_query,
                 exc
             )
             continue
@@ -539,7 +594,6 @@ def commons_image(query):
         for page in pages.values():
             title = page.get("title", "")
             infos = page.get("imageinfo") or []
-
             if not infos:
                 continue
 
@@ -549,57 +603,62 @@ def commons_image(query):
             license_name = clean_html(
                 (meta.get("LicenseShortName") or {}).get("value", "")
             ).lower()
+            license_tokens = set(re.split(r"[^a-z0-9]+", license_name))
 
-            license_tokens = set(
-                re.split(r"[^a-z0-9]+", license_name)
-            )
-
-            # Reject non-commercial and no-derivatives licenses.
+            # رد قطعی مجوزهای محدودکننده
             if "nc" in license_tokens or "nd" in license_tokens:
                 continue
 
             is_cc0 = "cc0" in license_tokens
             is_public_domain = (
-                "public" in license_tokens
-                and "domain" in license_tokens
+                ("public" in license_tokens and "domain" in license_tokens)
+                or "pd" in license_tokens
             )
-            is_cc_by = (
-                "cc" in license_tokens
-                and "by" in license_tokens
-            )
+            is_cc_by = "cc" in license_tokens and "by" in license_tokens
 
             if not (is_cc0 or is_public_domain or is_cc_by):
                 continue
 
             media_url = info.get("url", "")
-
-            if not media_url:
-                continue
-
-            if media_url in seen_urls:
+            if not media_url or media_url in seen_urls:
                 continue
 
             extension = media_url.lower().split("?")[0]
-
-            if not extension.endswith(
-                (".jpg", ".jpeg", ".png", ".webp")
-            ):
+            if not extension.endswith((".jpg", ".jpeg", ".png", ".webp")):
                 continue
 
             width = int(info.get("width") or 0)
             height = int(info.get("height") or 0)
-
             if width < 400 or height < 250:
                 continue
+
+            # برای موضوعات مشخص، عنوان و توضیح اثر هم بررسی می‌شود
+            # تا تصویر صرفاً به دلیل یافت‌شدن در جست‌وجو انتخاب نشود.
+            description = clean_html(
+                (meta.get("ImageDescription") or {}).get("value", "")
+            )
+            object_name = clean_html(
+                (meta.get("ObjectName") or {}).get("value", "")
+            )
+            searchable_text = (
+                f"{title} {description} {object_name}"
+            ).lower()
+
+            relevance_score = 0
+            if relevance_terms:
+                relevance_score = sum(
+                    1 for term in relevance_terms
+                    if term in searchable_text
+                )
+                if relevance_score == 0:
+                    continue
 
             artist = clean_html(
                 (meta.get("Artist") or {}).get("value", "")
             )
-
             license_url = clean_html(
                 (meta.get("LicenseUrl") or {}).get("value", "")
             )
-
             page_url = (
                 "https://commons.wikimedia.org/wiki/"
                 + requests.utils.quote(title.replace(" ", "_"))
@@ -613,33 +672,41 @@ def commons_image(query):
                 "artist": artist,
                 "page": page_url,
                 "width": width,
-                "height": height
+                "height": height,
+                "relevance": relevance_score
             })
-
             seen_urls.add(media_url)
 
     if not candidates:
         logging.warning(
-            "No reusable image found for: %s",
-            query
+            "No relevant reusable Wikimedia image found for: %s",
+            original
         )
         return None
 
+    # ابتدا ارتباط موضوعی، سپس کیفیت/ابعاد تصویر
     candidates.sort(
-        key=lambda x: x["width"] * x["height"],
+        key=lambda item: (
+            item.get("relevance", 0),
+            item["width"] * item["height"]
+        ),
         reverse=True
     )
 
-    selected = random.choice(candidates[:min(5, len(candidates))])
+    best_score = candidates[0].get("relevance", 0)
+    best_candidates = [
+        item for item in candidates
+        if item.get("relevance", 0) == best_score
+    ][:8]
+    selected = random.choice(best_candidates)
 
     logging.info(
-        "Wikimedia image selected: %s | %s",
+        "Wikimedia image selected: %s | license=%s | relevance=%s",
         selected["title"],
-        selected["license"]
+        selected["license"],
+        selected.get("relevance", 0)
     )
-
     return selected
-
 
 def download_image(url):
     response = SESSION.get(url, timeout=HTTP_TIMEOUT)
