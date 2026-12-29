@@ -486,9 +486,9 @@ def get_logo(data):
 
 def commons_image(query):
     """
-    Search Wikimedia Commons using one combined generator=search request
-    per phrase (search + image metadata in one API call). Retry overload
-    only once, then fail quickly so the scheduled workflow does not stall.
+    Wikimedia Commons image search with resilient thumbnail handling.
+    Prefer raster thumbnails over original SVG/TIFF/other formats so that
+    downstream PIL processing receives a supported image format.
     """
     if not query or not str(query).strip():
         return None
@@ -542,8 +542,10 @@ def commons_image(query):
     stats = {
         "api_requests": 0, "results": 0, "metadata_images": 0,
         "api_errors": 0, "too_small": 0, "irrelevant": 0,
+        "unsupported_format": 0, "missing_dimensions": 0,
         "accepted": 0, "overload_retries": 0
     }
+    rejected_examples = []
     candidates = []
     seen_urls = set()
 
@@ -556,7 +558,7 @@ def commons_image(query):
             "gsrnamespace": 6,
             "gsrlimit": 30,
             "prop": "imageinfo",
-            "iiprop": "url|extmetadata",
+            "iiprop": "url|size|extmetadata",
             "iiurlwidth": 1600
         }
 
@@ -602,7 +604,10 @@ def commons_image(query):
             except (requests.RequestException, ValueError, TypeError) as exc:
                 if attempt == 0:
                     stats["overload_retries"] += 1
-                    logging.warning("Wikimedia request failed for '%s'; one retry in 3s: %s", phrase, exc)
+                    logging.warning(
+                        "Wikimedia request failed for '%s'; one retry in 3s: %s",
+                        phrase, exc
+                    )
                     time.sleep(3)
                     continue
                 stats["api_errors"] += 1
@@ -623,14 +628,44 @@ def commons_image(query):
             info = infos[0]
             meta = info.get("extmetadata") or {}
 
-            media_url = info.get("url") or info.get("thumburl") or ""
-            if not media_url or media_url in seen_urls:
+            # Use a generated raster thumbnail first. The original Commons
+            # file may be SVG/TIFF/OGG and cannot necessarily be opened by PIL.
+            original_url = info.get("url") or ""
+            thumb_url = info.get("thumburl") or ""
+            possible_urls = [thumb_url, original_url]
+            media_url = ""
+            for candidate_url in possible_urls:
+                if not candidate_url:
+                    continue
+                ext = candidate_url.lower().split("?")[0].rsplit(".", 1)[-1]
+                if ext in ("jpg", "jpeg", "png", "webp"):
+                    media_url = candidate_url
+                    break
+
+            if not media_url:
+                stats["unsupported_format"] += 1
+                if len(rejected_examples) < 5:
+                    rejected_examples.append({
+                        "title": page.get("title", ""),
+                        "url": original_url[:180],
+                        "thumb": thumb_url[:180]
+                    })
                 continue
-            if not media_url.lower().split("?")[0].endswith((".jpg", ".jpeg", ".png", ".webp")):
+            if media_url in seen_urls:
                 continue
 
-            width = int(info.get("width") or 0)
-            height = int(info.get("height") or 0)
+            width = int(info.get("thumbwidth") or info.get("width") or 0)
+            height = int(info.get("thumbheight") or info.get("height") or 0)
+            # If thumbnail dimensions are absent, fall back to original dimensions.
+            if width <= 0 or height <= 0:
+                stats["missing_dimensions"] += 1
+                if len(rejected_examples) < 5:
+                    rejected_examples.append({
+                        "title": page.get("title", ""),
+                        "url": media_url[:180],
+                        "dimensions": [width, height]
+                    })
+                continue
             if width < 400 or height < 300:
                 stats["too_small"] += 1
                 continue
@@ -641,7 +676,6 @@ def commons_image(query):
             searchable_text = f"{title} {description} {object_name}".lower()
             relevance_score = sum(1 for term in relevance_terms if term in searchable_text)
 
-            # For event-specific/calendar images, never accept a generic image.
             if relevance_terms and relevance_score == 0:
                 stats["irrelevant"] += 1
                 continue
@@ -679,7 +713,6 @@ def commons_image(query):
             seen_urls.add(media_url)
             stats["accepted"] += 1
 
-        # Stop after the first phrase that returned suitable, relevant images.
         if candidates:
             break
         if phrase_index < len(search_queries) - 1:
@@ -687,8 +720,8 @@ def commons_image(query):
 
     if not candidates:
         logging.warning(
-            "No relevant Wikimedia image found for '%s'. Diagnostics: %s",
-            original, stats
+            "No relevant Wikimedia image found for '%s'. Diagnostics: %s | rejected_examples=%s",
+            original, stats, rejected_examples
         )
         return None
 
