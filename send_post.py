@@ -485,10 +485,10 @@ def get_logo(data):
 # =========================================================
 
 def commons_image(query):
-    """Search Commons conservatively, with fewer requests and 429 backoff.
-
-    License metadata is recorded but does not block selection, as requested.
-    Relevance and basic image-quality checks remain enabled.
+    """
+    Search Wikimedia Commons using one combined generator=search request
+    per phrase (search + image metadata in one API call). Retry overload
+    only once, then fail quickly so the scheduled workflow does not stall.
     """
     if not query or not str(query).strip():
         return None
@@ -500,15 +500,13 @@ def commons_image(query):
     profiles = [
         (("موسیقی", "موسیقی ایرانی", "روز ملی موسیقی"),
          [
-             '"Iranian music" performance',
-             '"Persian traditional music" concert',
-             'Iranian musicians playing instruments',
-             'Persian musical instruments tar setar santur',
-             'Iranian music festival stage'
+             "Iranian traditional music musicians performance",
+             "Persian musical instruments tar setar santur",
+             "Iranian music concert stage"
          ],
-         ("music", "musical", "musician", "instrument", "concert", "orchestra",
-          "performer", "traditional", "folk", "tar", "setar", "santur",
-          "santoor", "ney", "kamancheh", "oud", "daf")),
+         ("music", "musical", "musician", "instrument", "concert",
+          "orchestra", "performer", "traditional", "folk", "tar",
+          "setar", "santur", "santoor", "ney", "kamancheh", "oud", "daf")),
         (("معماری", "معماری جهان"),
          ["Iranian architecture", "contemporary architecture building"],
          ("architecture", "architectural", "building", "design", "facade")),
@@ -542,168 +540,154 @@ def commons_image(query):
     search_queries = list(dict.fromkeys(search_queries))[:3]
 
     stats = {
-        "search_requests": 0, "search_results": 0, "metadata_pages": 0,
-        "api_errors": 0, "license_metadata_missing": 0, "size_rejected": 0,
-        "irrelevant": 0, "accepted": 0, "rate_limit_retries": 0
+        "api_requests": 0, "results": 0, "metadata_images": 0,
+        "api_errors": 0, "too_small": 0, "irrelevant": 0,
+        "accepted": 0, "overload_retries": 0
     }
     candidates = []
     seen_urls = set()
 
-    def request_json(params, label):
-        """Retry transient Commons overload/rate-limit responses."""
-        for attempt in range(3):
+    for phrase_index, phrase in enumerate(search_queries):
+        params = {
+            "action": "query",
+            "format": "json",
+            "generator": "search",
+            "gsrsearch": phrase,
+            "gsrnamespace": 6,
+            "gsrlimit": 30,
+            "prop": "imageinfo",
+            "iiprop": "url|extmetadata",
+            "iiurlwidth": 1600
+        }
+
+        payload = None
+        for attempt in range(2):
             try:
-                response = SESSION.get(api_url, params=params, timeout=30)
+                stats["api_requests"] += 1
+                response = SESSION.get(api_url, params=params, timeout=18)
                 if response.status_code in (429, 500, 502, 503, 504):
-                    if attempt < 2:
-                        stats["rate_limit_retries"] += 1
-                        retry_after = response.headers.get("Retry-After", "")
-                        try:
-                            delay = min(max(float(retry_after), 2), 15)
-                        except (TypeError, ValueError):
-                            delay = 2 ** (attempt + 1)
+                    if attempt == 0:
+                        stats["overload_retries"] += 1
                         logging.warning(
-                            "Wikimedia temporary HTTP %s for %s; retrying in %ss",
-                            response.status_code, label, delay
+                            "Wikimedia busy (HTTP %s) for '%s'; one retry in 3s",
+                            response.status_code, phrase
                         )
-                        time.sleep(delay)
-                        continue
-                response.raise_for_status()
-                payload = response.json()
-                error = payload.get("error")
-                if error:
-                    code = str(error.get("code", ""))
-                    if code in ("cirrussearch-too-busy-error", "ratelimited", "maxlag") and attempt < 2:
-                        stats["rate_limit_retries"] += 1
-                        delay = 2 ** (attempt + 1)
-                        logging.warning(
-                            "Wikimedia temporarily busy for %s; retrying in %ss",
-                            label, delay
-                        )
-                        time.sleep(delay)
+                        time.sleep(3)
                         continue
                     stats["api_errors"] += 1
-                    logging.warning("Wikimedia API error for %s: %s", label, error)
-                    return None
-                return payload
-            except requests.RequestException as exc:
-                if attempt < 2 and getattr(exc.response, "status_code", None) in (429, 500, 502, 503, 504):
-                    stats["rate_limit_retries"] += 1
-                    delay = 2 ** (attempt + 1)
-                    logging.warning("Wikimedia request failed for %s; retrying in %ss: %s", label, delay, exc)
-                    time.sleep(delay)
+                    logging.warning(
+                        "Wikimedia still busy for '%s' after retry (HTTP %s)",
+                        phrase, response.status_code
+                    )
+                    break
+
+                response.raise_for_status()
+                payload = response.json()
+                api_error = payload.get("error")
+                if api_error:
+                    code = str(api_error.get("code", ""))
+                    if code in ("cirrussearch-too-busy-error", "ratelimited", "maxlag") and attempt == 0:
+                        stats["overload_retries"] += 1
+                        logging.warning(
+                            "Wikimedia search overloaded for '%s'; one retry in 3s",
+                            phrase
+                        )
+                        time.sleep(3)
+                        continue
+                    stats["api_errors"] += 1
+                    logging.warning("Wikimedia API error for '%s': %s", phrase, api_error)
+                    payload = None
+                    break
+                break
+            except (requests.RequestException, ValueError, TypeError) as exc:
+                if attempt == 0:
+                    stats["overload_retries"] += 1
+                    logging.warning("Wikimedia request failed for '%s'; one retry in 3s: %s", phrase, exc)
+                    time.sleep(3)
                     continue
                 stats["api_errors"] += 1
-                logging.warning("Wikimedia request failed for %s: %s", label, exc)
-                return None
-            except (ValueError, TypeError) as exc:
-                stats["api_errors"] += 1
-                logging.warning("Invalid Wikimedia response for %s: %s", label, exc)
-                return None
-        return None
+                logging.warning("Wikimedia request failed for '%s': %s", phrase, exc)
+                break
 
-    for search_index, search_query in enumerate(search_queries):
-        search_params = {
-            "action": "query", "format": "json", "list": "search",
-            "srsearch": search_query, "srnamespace": 6, "srlimit": 25
-        }
-        stats["search_requests"] += 1
-        search_data = request_json(search_params, f"search '{search_query}'")
-        if not search_data:
+        if not payload:
             continue
 
-        search_results = search_data.get("query", {}).get("search", [])
-        stats["search_results"] += len(search_results)
-        pageids = [str(item.get("pageid")) for item in search_results if item.get("pageid")]
-        if not pageids:
-            continue
+        pages = payload.get("query", {}).get("pages", {}) or {}
+        stats["results"] += len(pages)
 
-        # One metadata request per search phrase; keep the request volume low.
-        metadata_params = {
-            "action": "query", "format": "json",
-            "pageids": "|".join(pageids[:50]),
-            "prop": "imageinfo", "iiprop": "url|extmetadata"
-        }
-        metadata_data = request_json(metadata_params, f"metadata '{search_query}'")
-        if not metadata_data:
-            continue
-
-        pages = metadata_data.get("query", {}).get("pages", {})
         for page in pages.values():
-            stats["metadata_pages"] += 1
-            title = page.get("title", "")
             infos = page.get("imageinfo") or []
             if not infos:
                 continue
-
+            stats["metadata_images"] += 1
             info = infos[0]
             meta = info.get("extmetadata") or {}
-            license_name = clean_html(
-                (meta.get("LicenseShortName") or {}).get("value", "")
-            ).lower()
-            license_tokens = set(re.split(r"[^a-z0-9]+", license_name))
 
-            # License status is recorded, not used as a selection filter.
-            license_status = "مشخص نیست"
-            if license_name:
-                if "cc0" in license_tokens or ("public" in license_tokens and "domain" in license_tokens):
-                    license_status = "دامنه عمومی / CC0"
-                elif "nc" in license_tokens:
-                    license_status = "غیرتجاری (استفاده تجاری نیازمند بررسی)"
-                elif "nd" in license_tokens:
-                    license_status = "بدون اجازه اقتباس (ND)"
-                elif "cc" in license_tokens and "by" in license_tokens:
-                    license_status = "Creative Commons (نیازمند رعایت شروط)"
-                else:
-                    license_status = f"ثبت‌شده: {license_name}"
-            else:
-                stats["license_metadata_missing"] += 1
-
-            media_url = info.get("url", "")
+            media_url = info.get("url") or info.get("thumburl") or ""
             if not media_url or media_url in seen_urls:
                 continue
-            extension = media_url.lower().split("?")[0]
-            if not extension.endswith((".jpg", ".jpeg", ".png", ".webp")):
+            if not media_url.lower().split("?")[0].endswith((".jpg", ".jpeg", ".png", ".webp")):
                 continue
 
             width = int(info.get("width") or 0)
             height = int(info.get("height") or 0)
-            # Accept smaller genuine photos; download size and PIL validation
-            # are still enforced by download_image().
-            if width < 100 or height < 75:
-                stats["size_rejected"] += 1
+            if width < 400 or height < 300:
+                stats["too_small"] += 1
                 continue
 
+            title = page.get("title", "")
             description = clean_html((meta.get("ImageDescription") or {}).get("value", ""))
             object_name = clean_html((meta.get("ObjectName") or {}).get("value", ""))
             searchable_text = f"{title} {description} {object_name}".lower()
             relevance_score = sum(1 for term in relevance_terms if term in searchable_text)
+
+            # For event-specific/calendar images, never accept a generic image.
             if relevance_terms and relevance_score == 0:
                 stats["irrelevant"] += 1
                 continue
 
-            artist = clean_html((meta.get("Artist") or {}).get("value", ""))
+            license_name = clean_html((meta.get("LicenseShortName") or {}).get("value", ""))
             license_url = clean_html((meta.get("LicenseUrl") or {}).get("value", ""))
+            artist = clean_html((meta.get("Artist") or {}).get("value", ""))
+            license_lower = license_name.lower()
+            if not license_name:
+                license_status = "مشخص نیست"
+            elif "nc" in re.split(r"[^a-z0-9]+", license_lower):
+                license_status = "غیرتجاری؛ استفاده تجاری نیازمند بررسی"
+            elif "nd" in re.split(r"[^a-z0-9]+", license_lower):
+                license_status = "بدون اجازه اقتباس (ND)"
+            elif "cc0" in license_lower or "public domain" in license_lower:
+                license_status = "دامنه عمومی / CC0"
+            elif "cc" in license_lower:
+                license_status = "Creative Commons؛ رعایت شروط مجوز الزامی است"
+            else:
+                license_status = f"ثبت‌شده: {license_name}"
+
             page_url = "https://commons.wikimedia.org/wiki/" + requests.utils.quote(title.replace(" ", "_"))
             candidates.append({
-                "url": media_url, "title": title, "license": license_name,
-                "license_url": license_url, "artist": artist, "page": page_url,
-                "width": width, "height": height, "relevance": relevance_score,
+                "url": media_url,
+                "title": title,
+                "license": license_name,
+                "license_url": license_url,
+                "artist": artist,
+                "page": page_url,
+                "width": width,
+                "height": height,
+                "relevance": relevance_score,
                 "license_status": license_status
             })
             seen_urls.add(media_url)
             stats["accepted"] += 1
 
-        # Stop after the first successful query that yields usable images.
+        # Stop after the first phrase that returned suitable, relevant images.
         if candidates:
             break
-        # Be polite to Commons and avoid triggering more rate limits.
-        if search_index < len(search_queries) - 1:
-            time.sleep(3)
+        if phrase_index < len(search_queries) - 1:
+            time.sleep(1)
 
     if not candidates:
         logging.warning(
-            "No relevant Wikimedia image found for '%s'. Search diagnostics: %s",
+            "No relevant Wikimedia image found for '%s'. Diagnostics: %s",
             original, stats
         )
         return None
@@ -712,13 +696,13 @@ def commons_image(query):
         key=lambda item: (item["relevance"], item["width"] * item["height"]),
         reverse=True
     )
-    best_score = candidates[0]["relevance"]
-    best_candidates = [item for item in candidates if item["relevance"] == best_score][:10]
-    selected = random.choice(best_candidates)
+    top_score = candidates[0]["relevance"]
+    shortlist = [x for x in candidates if x["relevance"] == top_score][:8]
+    selected = random.choice(shortlist)
+
     logging.info(
-        "Wikimedia image selected: %s | license_status=%s | relevance=%s | candidates=%s | diagnostics=%s",
-        selected["title"], selected["license_status"], selected["relevance"],
-        len(candidates), stats
+        "Wikimedia image selected: %s | license=%s | candidates=%s | diagnostics=%s",
+        selected["title"], selected["license_status"], len(candidates), stats
     )
     return selected
 
@@ -777,6 +761,68 @@ def project_image(data, state):
     )
 
     return unused[0]
+
+
+
+def drive_relevant_image(post, data, state):
+    """
+    Optional fallback for Drive folders that expose filename/description/tags.
+    It deliberately refuses to guess when the manifest contains only IDs.
+    """
+    used_ids = {
+        str(record.get("media_id"))
+        for record in state.get("records", [])
+        if record.get("media_id")
+    }
+    query_text = " ".join([
+        str(post.get("title", "")),
+        str(post.get("body", "")),
+        str(post.get("image_query", ""))
+    ]).lower()
+
+    # Build bilingual subject terms from the actual post, not a generic image.
+    vocab = {
+        "music": ("موسیقی", "music", "musician", "instrument", "concert",
+                  "tar", "setar", "santur", "ney", "daf", "kamancheh"),
+        "architecture": ("معماری", "architecture", "building", "facade"),
+        "construction": ("ساخت", "عمران", "construction", "engineering", "concrete"),
+        "interior": ("دکوراسیون", "داخلی", "interior", "lighting", "room"),
+        "housing": ("مسکن", "آپارتمان", "املاک", "housing", "apartment", "real estate")
+    }
+    terms = set()
+    for group in vocab.values():
+        for term in group:
+            if term in query_text:
+                terms.add(term)
+
+    candidates = []
+    for item in data.get("mediaFiles", []) or []:
+        file_id = str(item.get("id") or "")
+        if not file_id or file_id in used_ids:
+            continue
+        if not str(item.get("mimeType", "")).startswith("image/"):
+            continue
+        size = int(item.get("size") or 0)
+        if size <= 0 or size > MAX_MEDIA_BYTES:
+            continue
+
+        descriptive = " ".join(str(item.get(k, "")) for k in (
+            "name", "title", "description", "tags", "keywords"
+        )).lower()
+        if not descriptive or not terms:
+            continue
+        score = sum(1 for term in terms if term in descriptive)
+        if score:
+            candidates.append((score, item))
+
+    if not candidates:
+        return None
+
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    best_score = candidates[0][0]
+    best = [item for score, item in candidates if score == best_score]
+    return best[0]
+
 
 
 # =========================================================
@@ -1010,21 +1056,32 @@ def get_media(post, data, state, logo_bytes):
     if post.get("project_media"):
         item = project_image(data, state)
         raw = get_drive_file(item["id"])
-
         return (
             add_logo(raw, logo_bytes),
             "تصویر: آرشیو واقعی پروژه‌های اسکان سازه",
             item["id"]
         )
 
-    found = commons_image(
-        post.get("image_query", "")
-    )
+    # A Drive image is eligible only when its filename/description/tags
+    # explicitly match the subject. Unlabelled files are never guessed.
+    drive_item = drive_relevant_image(post, data, state)
+    if drive_item:
+        try:
+            raw = get_drive_file(drive_item["id"])
+            logging.info("Using subject-matched Google Drive image: %s", drive_item.get("name", drive_item["id"]))
+            return (
+                add_logo(raw, logo_bytes),
+                "منبع تصویر: آرشیو رسانه‌ای Google Drive شرکت",
+                drive_item["id"]
+            )
+        except Exception as exc:
+            logging.warning("Matched Drive image could not be downloaded; trying Commons: %s", exc)
 
+    found = commons_image(post.get("image_query", ""))
     if not found:
         raise RuntimeError(
-            "تصویر مرتبط پیدا نشد؛ انتشار بدون تصویر ممنوع است. "
-            "گزارش جست‌وجوی Wikimedia را در لاگ بررسی کنید."
+            "تصویر مرتبط و قابل‌استفاده پیدا نشد؛ انتشار بدون تصویر ممنوع است. "
+            "Google Drive و Wikimedia بررسی شدند."
         )
 
     raw = download_image(found["url"])
@@ -1038,7 +1095,6 @@ def get_media(post, data, state, logo_bytes):
         f"لینک مجوز: {found.get('license_url') or 'ثبت نشده'}\n"
         f"صفحه اثر: {found['page']}"
     )
-
     if found.get("artist"):
         credit += f"\nپدیدآورنده: {found['artist']}"
 
