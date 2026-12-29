@@ -499,7 +499,13 @@ def commons_image(query):
 
     profiles = [
         (("موسیقی", "موسیقی ایرانی", "روز ملی موسیقی"),
-         ["Persian music", "Iranian musical instruments", "tar setar santur"],
+         [
+             '"Iranian music" performance',
+             '"Persian traditional music" concert',
+             'Iranian musicians playing instruments',
+             'Persian musical instruments tar setar santur',
+             'Iranian music festival stage'
+         ],
          ("music", "musical", "musician", "instrument", "concert", "orchestra",
           "performer", "traditional", "folk", "tar", "setar", "santur",
           "santoor", "ney", "kamancheh", "oud", "daf")),
@@ -599,7 +605,7 @@ def commons_image(query):
     for search_index, search_query in enumerate(search_queries):
         search_params = {
             "action": "query", "format": "json", "list": "search",
-            "srsearch": search_query, "srnamespace": 6, "srlimit": 15
+            "srsearch": search_query, "srnamespace": 6, "srlimit": 25
         }
         stats["search_requests"] += 1
         search_data = request_json(search_params, f"search '{search_query}'")
@@ -664,7 +670,7 @@ def commons_image(query):
             height = int(info.get("height") or 0)
             # Accept smaller genuine photos; download size and PIL validation
             # are still enforced by download_image().
-            if width < 160 or height < 120:
+            if width < 100 or height < 75:
                 stats["size_rejected"] += 1
                 continue
 
@@ -693,7 +699,7 @@ def commons_image(query):
             break
         # Be polite to Commons and avoid triggering more rate limits.
         if search_index < len(search_queries) - 1:
-            time.sleep(2)
+            time.sleep(3)
 
     if not candidates:
         logging.warning(
