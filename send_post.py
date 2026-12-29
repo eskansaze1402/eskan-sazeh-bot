@@ -485,12 +485,7 @@ def get_logo(data):
 # =========================================================
 
 def commons_image(query):
-    """
-    جست‌وجوی تصویر مرتبط در Wikimedia Commons.
-    فقط CC0، Public Domain و خانواده CC BY پذیرفته می‌شوند.
-    مجوزهای NC و ND و تصاویر نامرتبط رد می‌شوند.
-    """
-
+    """Find a topic-relevant Wikimedia Commons image with reusable license."""
     if not query or not str(query).strip():
         return None
 
@@ -498,28 +493,26 @@ def commons_image(query):
     original = str(query).strip()
     normalized = original.lower()
 
-    # برای مناسبت‌ها و موضوعات فارسی، عبارت‌های انگلیسی دقیق‌تر جست‌وجو می‌شوند.
     profiles = [
         (("موسیقی", "موسیقی ایرانی", "روز ملی موسیقی"),
          [
-             "Iranian traditional music instruments",
-             "Persian classical music musicians",
-             "Persian musical instruments tar setar santur",
-             "Iran traditional music performance"
+             '"Persian music"', '"Iranian music"',
+             '"Persian musical instrument"', '"Iranian musical instrument"',
+             'tar instrument', 'setar instrument', 'santur instrument',
+             'daf instrument', 'Persian traditional music concert',
+             'Iranian traditional musicians'
          ],
-         ("music", "musical", "musician", "instrument", "iranian",
-          "persian", "tar", "setar", "santur", "santoor", "ney",
-          "kamancheh", "oud", "daf")),
+         ("music", "musical", "musician", "instrument", "concert",
+          "orchestra", "performer", "traditional", "folk", "tar",
+          "setar", "santur", "santoor", "ney", "kamancheh", "oud", "daf")),
         (("معماری", "معماری جهان"),
          ["Iranian architecture", "contemporary architecture building",
           "modern architectural design"],
-         ("architecture", "architectural", "building", "iranian",
-          "design", "facade")),
+         ("architecture", "architectural", "building", "design", "facade")),
         (("ساختمان", "ساخت و ساز", "عمران", "مهندسی"),
          ["civil engineering construction site", "building construction",
           "structural engineering building"],
-         ("construction", "building", "engineering", "civil",
-          "concrete", "structure", "site")),
+         ("construction", "building", "engineering", "civil", "concrete", "structure", "site")),
         (("بتن", "میلگرد", "سازه بتنی"),
          ["reinforced concrete construction", "concrete structure engineering",
           "reinforcing steel concrete"],
@@ -543,168 +536,106 @@ def commons_image(query):
 
     search_queries = []
     relevance_terms = ()
-
     for persian_terms, queries, terms in profiles:
         if any(term in normalized for term in persian_terms):
             search_queries.extend(queries)
             relevance_terms = terms
             break
-
     if not search_queries:
-        # برای عبارت‌های انگلیسی، عبارت اصلی را نگه می‌داریم.
-        # برای مناسبت‌های فارسی ناشناخته، فقط همان عنوان را جست‌وجو می‌کنیم
-        # و تصویر عمومی ساختمان را به‌عنوان جایگزین تحمیل نمی‌کنیم.
         search_queries = [original]
 
-    # حذف عبارت‌های تکراری با حفظ ترتیب
     search_queries = list(dict.fromkeys(search_queries))
-
     candidates = []
     seen_urls = set()
+    stats = {"pages": 0, "license_rejected": 0, "size_rejected": 0,
+             "irrelevant": 0, "accepted": 0}
 
     for search_query in search_queries:
         params = {
-            "action": "query",
-            "format": "json",
-            "generator": "search",
-            "gsrsearch": search_query,
-            "gsrnamespace": 6,
-            "gsrlimit": 40,
-            "prop": "imageinfo",
-            "iiprop": "url|extmetadata",
-            "iiurlwidth": 1600
+            "action": "query", "format": "json", "generator": "search",
+            "gsrsearch": search_query, "gsrnamespace": 6, "gsrlimit": 50,
+            "prop": "imageinfo", "iiprop": "url|extmetadata", "iiurlwidth": 1600
         }
-
         try:
-            response = SESSION.get(
-                api_url,
-                params=params,
-                timeout=30
-            )
+            response = SESSION.get(api_url, params=params, timeout=30)
             response.raise_for_status()
             pages = response.json().get("query", {}).get("pages", {})
         except Exception as exc:
-            logging.warning(
-                "Wikimedia search error for '%s': %s",
-                search_query,
-                exc
-            )
+            logging.warning("Wikimedia search error for '%s': %s", search_query, exc)
             continue
 
         for page in pages.values():
+            stats["pages"] += 1
             title = page.get("title", "")
             infos = page.get("imageinfo") or []
             if not infos:
                 continue
-
             info = infos[0]
             meta = info.get("extmetadata") or {}
-
             license_name = clean_html(
                 (meta.get("LicenseShortName") or {}).get("value", "")
             ).lower()
             license_tokens = set(re.split(r"[^a-z0-9]+", license_name))
 
-            # رد قطعی مجوزهای محدودکننده
+            # Reuse only CC0, Public Domain, or Creative Commons BY-family licenses.
             if "nc" in license_tokens or "nd" in license_tokens:
+                stats["license_rejected"] += 1
                 continue
-
             is_cc0 = "cc0" in license_tokens
-            is_public_domain = (
-                ("public" in license_tokens and "domain" in license_tokens)
-                or "pd" in license_tokens
-            )
+            is_public_domain = "public" in license_tokens and "domain" in license_tokens
             is_cc_by = "cc" in license_tokens and "by" in license_tokens
-
             if not (is_cc0 or is_public_domain or is_cc_by):
+                stats["license_rejected"] += 1
                 continue
 
             media_url = info.get("url", "")
             if not media_url or media_url in seen_urls:
                 continue
-
             extension = media_url.lower().split("?")[0]
             if not extension.endswith((".jpg", ".jpeg", ".png", ".webp")):
                 continue
 
             width = int(info.get("width") or 0)
             height = int(info.get("height") or 0)
-            if width < 400 or height < 250:
+            if width < 300 or height < 200:
+                stats["size_rejected"] += 1
                 continue
 
-            # برای موضوعات مشخص، عنوان و توضیح اثر هم بررسی می‌شود
-            # تا تصویر صرفاً به دلیل یافت‌شدن در جست‌وجو انتخاب نشود.
-            description = clean_html(
-                (meta.get("ImageDescription") or {}).get("value", "")
-            )
-            object_name = clean_html(
-                (meta.get("ObjectName") or {}).get("value", "")
-            )
-            searchable_text = (
-                f"{title} {description} {object_name}"
-            ).lower()
-
+            description = clean_html((meta.get("ImageDescription") or {}).get("value", ""))
+            object_name = clean_html((meta.get("ObjectName") or {}).get("value", ""))
+            searchable_text = f"{title} {description} {object_name}".lower()
             relevance_score = 0
             if relevance_terms:
-                relevance_score = sum(
-                    1 for term in relevance_terms
-                    if term in searchable_text
-                )
+                relevance_score = sum(1 for term in relevance_terms if term in searchable_text)
                 if relevance_score == 0:
+                    stats["irrelevant"] += 1
                     continue
 
-            artist = clean_html(
-                (meta.get("Artist") or {}).get("value", "")
-            )
-            license_url = clean_html(
-                (meta.get("LicenseUrl") or {}).get("value", "")
-            )
-            page_url = (
-                "https://commons.wikimedia.org/wiki/"
-                + requests.utils.quote(title.replace(" ", "_"))
-            )
-
+            artist = clean_html((meta.get("Artist") or {}).get("value", ""))
+            license_url = clean_html((meta.get("LicenseUrl") or {}).get("value", ""))
+            page_url = "https://commons.wikimedia.org/wiki/" + requests.utils.quote(title.replace(" ", "_"))
             candidates.append({
-                "url": media_url,
-                "title": title,
-                "license": license_name,
-                "license_url": license_url,
-                "artist": artist,
-                "page": page_url,
-                "width": width,
-                "height": height,
-                "relevance": relevance_score
+                "url": media_url, "title": title, "license": license_name,
+                "license_url": license_url, "artist": artist, "page": page_url,
+                "width": width, "height": height, "relevance": relevance_score
             })
             seen_urls.add(media_url)
+            stats["accepted"] += 1
 
     if not candidates:
         logging.warning(
-            "No relevant reusable Wikimedia image found for: %s",
-            original
+            "No relevant reusable Wikimedia image for '%s'. Search diagnostics: %s",
+            original, stats
         )
         return None
 
-    # ابتدا ارتباط موضوعی، سپس کیفیت/ابعاد تصویر
-    candidates.sort(
-        key=lambda item: (
-            item.get("relevance", 0),
-            item["width"] * item["height"]
-        ),
-        reverse=True
-    )
-
-    best_score = candidates[0].get("relevance", 0)
-    best_candidates = [
-        item for item in candidates
-        if item.get("relevance", 0) == best_score
-    ][:8]
+    candidates.sort(key=lambda item: (item["relevance"], item["width"] * item["height"]), reverse=True)
+    best_score = candidates[0]["relevance"]
+    best_candidates = [item for item in candidates if item["relevance"] == best_score][:10]
     selected = random.choice(best_candidates)
-
     logging.info(
-        "Wikimedia image selected: %s | license=%s | relevance=%s",
-        selected["title"],
-        selected["license"],
-        selected.get("relevance", 0)
+        "Wikimedia image selected: %s | license=%s | relevance=%s | candidates=%s",
+        selected["title"], selected["license"], selected["relevance"], len(candidates)
     )
     return selected
 
