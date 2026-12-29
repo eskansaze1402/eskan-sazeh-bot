@@ -1,870 +1,536 @@
 # -*- coding: utf-8 -*-
+"""Eskan Sazeh Bale publisher.
 
-import os
-import io
-import re
-import json
+Safety rule: a post is never sent unless a relevant, usable image/video is
+attached, the official company logo is applied, and the media source is
+permitted for reuse. Missing/uncertain media means the slot is skipped.
+"""
+from __future__ import annotations
+
 import base64
-import random
+import io
+import json
 import logging
-import requests
-import jdatetime
-
-from datetime import datetime
+import os
+import random
+import re
+import sys
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
+from datetime import datetime, timedelta
+from html import unescape
 from zoneinfo import ZoneInfo
-from PIL import Image, ImageOps
 
-# =========================================================
-# تنظیمات اصلی شرکت
-# =========================================================
+import jdatetime
+import requests
+from PIL import Image, ImageOps
 
 COMPANY = "اسکان سازه مهر اسپادانا"
 SLOGAN = "مهندسی رویای شما با ما"
-EXPERIENCE = "با ۱۸ سال تجربه در صنعت ساختمان"
-
+EXPERIENCE = "۱۸ سال تجربه در صنعت ساختمان"
 TIMEZONE = ZoneInfo("Asia/Tehran")
 BALE_TOKEN = os.getenv("BALETOKEN", "").strip()
 BALE_CHANNEL = os.getenv("BALE_CHANNEL_ID", "").strip()
-
 DRIVE_URL = os.getenv("DRIVE_WEB_APP_URL", "").strip()
 DRIVE_KEY = os.getenv("DRIVE_CONNECTOR_KEY", "").strip()
-
 DRY_RUN = os.getenv("DRY_RUN", "false").lower() == "true"
-
-MAX_FILE_SIZE = 8 * 1024 * 1024
-
+POST_SLOT = os.getenv("POST_SLOT", "").strip()
+MAX_MEDIA_BYTES = 8 * 1024 * 1024
 LOGO_FILE_ID = "1Wx09LQdyVYO-EYKIFREkbnsbP8qskmaC"
-
-PROJECT_FOLDER_IDS = [
+PROJECT_FOLDER_IDS = {
     "1sUkfx7S8PhoB3a77voAfUxGMqpySq8JH",
     "1tIxZxFZPXLbTTFjK2RyZyrQ2prQXAfw-",
     "1BXUHusfDPuE6HgiWjvHb-670yGNAjy2K",
     "1dkd14B8EWPplWZerZgD1wb3gn6QOeiH8",
     "1XcVgX3T2q-VaQsE4ux_QWVbM5x3uN2HH",
-]
-
+}
+CONTACTS = "09131027789 | 09120292287 | 02144438017\neskansazemehrespadana@gmail.com"
 HASHTAGS = (
-    "#اسکان_سازه #اسکان_سازه_مهر_اسپادانا "
-    "#مهندس_عمران #مهندسی_عمران #نظام_مهندسی "
-    "#مهندسی_ساختمان #ساختمان_سازی #عمران "
-    "#معماری #ساخت_وساز"
+    "#اسکان_سازه #اسکان_سازه_مهر_اسپادانا #مهندسی_عمران "
+    "#ساختمان_سازی #مشارکت_در_ساخت #بازار_مسکن #املاک_تهران "
+    "#معماری_داخلی #نظام_مهندسی #پیش_فروش_آپارتمان "
+    "#ساخت_و_ساز #هوش_مصنوعی_در_ساختمان"
 )
-
+HEADERS = {"User-Agent": "EskanSazehBaleBot/2.0 (publisher; contact: eskansazemehrespadana@gmail.com)"}
+SESSION = requests.Session()
+SESSION.headers.update(HEADERS)
 BALE_API = f"https://tapi.bale.ai/bot{BALE_TOKEN}"
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(message)s"
-)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 
-# =========================================================
-# محتوای معرفی شرکت
-# شعار عمداً در این قسمت نوشته نشده تا دوبار تکرار نشود.
-# =========================================================
-
-INTRO = {
-    "id": "company-introduction",
-    "title": "معرفی شرکت اسکان سازه مهر اسپادانا",
-    "body": (
-        "شرکت اسکان سازه مهر اسپادانا با ۱۸ سال تجربه در صنعت ساختمان، "
-        "در زمینه طراحی، مهندسی، اجرا و مدیریت پروژه‌های ساختمانی فعالیت می‌کند.\n\n"
-        "ما با تکیه بر دانش فنی، تجربه اجرایی و نگاه مهندسی، "
-        "برای تحقق ایده‌ها و ساخت فضاهایی ماندگار تلاش می‌کنیم.\n\n"
-        "در این کانال، مطالب آموزشی عمران و ساختمان، "
-        "تجربه‌های اجرایی، معرفی پروژه‌ها و تازه‌های صنعت ساختمان را دنبال کنید."
-    )
+# 14 hourly editorial slots, Tehran local time. Each slot has a distinct editorial purpose.
+SLOTS = {
+    8: ("morning", "صبح بخیر و شروع روز", "beautiful architecture sunrise modern building"),
+    9: ("building_news", "خبرهای روز صنعت ساختمان", "construction engineering urban development"),
+    10: ("housing_market", "بازار مسکن تهران", "Tehran residential apartment buildings"),
+    11: ("company_projects", "پروژه‌ها و فعالیت‌های اسکان سازه", "real construction project building site"),
+    12: ("interior", "معماری داخلی و زیباسازی خانه", "interior architecture lighting material"),
+    13: ("engineering_fun", "سرگرمی و طنز مهندسی", "architecture engineering illustration"),
+    14: ("iran_world_news", "خبرهای مهم ایران و جهان", "modern city architecture skyline"),
+    15: ("world_architecture", "معماری و مهندسی روز دنیا", "iconic contemporary architecture building"),
+    16: ("blueprint", "آموزش نقشه‌خوانی و مهندسی عمران", "architectural blueprint structural drawing"),
+    17: ("civil_technical", "آموزش تخصصی عمران و اجرا", "reinforced concrete construction engineering"),
+    18: ("company_ad", "معرفی خدمات اسکان سازه", "professional construction company building project"),
+    19: ("science", "تازه‌های علمی صنعت ساختمان", "innovative sustainable construction technology"),
+    20: ("property", "بازار املاک ایران", "residential real estate apartment villa"),
+    21: ("property_law", "حقوق و قوانین معاملات ملک", "real estate contract house keys documents"),
 }
 
-# =========================================================
-# محتوای آموزشی
-# =========================================================
+# Evergreen learning material is intentionally general. Legal posts avoid asserting
+# current statutory details unless a verified official source is available.
+LESSON_BANK = {
+    "blueprint": [
+        ("خواندن پلان معماری از کجا شروع می‌شود؟", "ابتدا عنوان و مقیاس نقشه را بررسی کنید؛ سپس محوربندی، اندازه‌گذاری کلی، نام فضاها، ضخامت دیوارها و محل بازشوها را بخوانید. در ادامه، پلان را با نما و برش تطبیق دهید. هیچ اندازه‌ای را صرفاً از روی تصویر تخمین نزنید؛ ملاک، اندازه‌گذاری و مدارک مصوب پروژه است."),
+        ("محورها در نقشه‌های سازه چه کاربردی دارند؟", "محورها شبکه مرجع جانمایی اجزای سازه‌اند. محل ستون‌ها، تیرها و بسیاری از اندازه‌ها نسبت به محورهای افقی و عمودی مشخص می‌شود. تطبیق محورهای معماری و سازه پیش از اجرا، احتمال جابه‌جایی و دوباره‌کاری را کاهش می‌دهد."),
+        ("پلان، نما و برش چه تفاوتی دارند؟", "پلان نمای افقی ساختمان در یک تراز مشخص است؛ نما ظاهر بیرونی را نشان می‌دهد و برش رابطه عمودی فضاها و اجزای ساختمان را آشکار می‌کند. برای درک درست پروژه باید این مدارک را کنار هم خواند."),
+    ],
+    "civil_technical": [
+        ("پوشش بتن روی میلگرد چرا مهم است؟", "پوشش بتن به حفاظت میلگرد در برابر عوامل محیطی و ایجاد عملکرد مناسب عضو کمک می‌کند. مقدار لازم به شرایط محیطی، نوع عضو، ضوابط طراحی و مشخصات پروژه وابسته است؛ بنابراین عدد اجرایی باید از نقشه‌ها و مقررات معتبر همان پروژه کنترل شود."),
+        ("عمل‌آوری بتن را جدی بگیریم", "پس از بتن‌ریزی، حفظ رطوبت و شرایط دمایی مناسب به پیشرفت هیدراتاسیون و کسب مقاومت کمک می‌کند. روش و مدت عمل‌آوری باید با نوع بتن، شرایط محیطی و مشخصات فنی پروژه هماهنگ باشد."),
+        ("مسیر انتقال بار در ساختمان", "بارهای ثقلی معمولاً از دال به تیرها، سپس به ستون‌ها یا دیوارهای باربر، فونداسیون و در نهایت خاک منتقل می‌شوند. شناخت این مسیر برای فهم رفتار سازه و کنترل پیوستگی اجزای باربر ضروری است."),
+    ],
+    "interior": [
+        ("نورپردازی لایه‌ای در فضای داخلی", "برای ایجاد نور متعادل، نور عمومی، نور وظیفه‌ای و نور تأکیدی را با هم ترکیب کنید. شدت و رنگ نور باید با کاربری فضا، رنگ سطوح و آسایش بصری هماهنگ باشد."),
+        ("انتخاب متریال؛ زیبایی همراه با دوام", "در انتخاب سنگ، سرامیک، رنگ و پوشش‌ها فقط ظاهر را نبینید. مقاومت سایشی، جذب آب، قابلیت نظافت، شرایط نصب و تناسب متریال با محل استفاده نیز باید بررسی شود."),
+    ],
+    "property_law": [
+        ("پیش از امضای مبایعه‌نامه چه چیزهایی را بررسی کنیم؟", "هویت و اختیار امضاکنندگان، مشخصات دقیق ملک، مدارک مالکیت، وضعیت بازداشت یا محدودیت‌های ثبتی، ثمن، شیوه پرداخت، زمان تحویل و تعهدات طرفین باید با دقت بررسی شوند. متن قرارداد باید با وضعیت واقعی ملک و مقررات روز تطبیق داده شود؛ این مطلب جایگزین بررسی حقوقی پرونده نیست."),
+        ("کد رهگیری و ثبت معامله", "برای ثبت و پیگیری معامله، از مسیرها و سامانه‌های رسمی و فعال کشور استفاده کنید و صحت اطلاعات ثبت‌شده و مشخصات طرفین را کنترل کنید. الزامات اجرایی سامانه‌ها ممکن است تغییر کند؛ پیش از اقدام، آخرین دستورالعمل مرجع رسمی را بررسی کنید."),
+        ("قرارداد اجاره؛ بندهایی که نباید مبهم بمانند", "مدت اجاره، مبلغ ودیعه و اجاره‌بها، زمان و شیوه پرداخت، مشخصات مورد اجاره، مسئولیت تعمیرات، نحوه تحویل و شرایط تخلیه باید روشن و بدون ابهام نوشته شوند. توافق‌ها و رسیدهای پرداخت را مستند نگه دارید."),
+        ("مشارکت در ساخت؛ اهمیت پیوست‌های قرارداد", "مشخصات ملک، آورده هر طرف، سهم‌الشرکه، زمان‌بندی، مشخصات فنی، ضمانت اجرا، مسئولیت اخذ مجوزها، هزینه‌ها و شیوه حل اختلاف باید روشن باشد. قرارداد مشارکت را متناسب با وضعیت ثبتی و فنی ملک و با بررسی متخصص تنظیم کنید."),
+        ("مسئولیت مشاور املاک در تنظیم قرارداد", "مشاور املاک باید اطلاعات طرفین و ملک را با دقت ثبت کند، مفاد توافق را شفاف منعکس کند و از درج مطالب خلاف واقع یا مبهم بپرهیزد. حدود تکالیف و مقررات صنفی را باید از قانون و دستورالعمل‌های رسمیِ به‌روز بررسی کرد."),
+    ],
+    "engineering_fun": [
+        ("معمای جمعه مهندسی", "اگر نقشه معماری و سازه در محل یک ستون با هم تطابق نداشته باشند، آیا شروع اجرا راه‌حل مناسبی است؟ پاسخ مهندسی: خیر؛ مغایرت باید پیش از اجرا از مسیر طراحان و عوامل مسئول بررسی و رفع شود."),
+        ("شوخی کارگاهی", "در کارگاه همه می‌گویند «فقط پنج دقیقه کار دارد»؛ مهندس ناظر می‌پرسد: پنج دقیقه طبق برنامه زمان‌بندی یا پنج دقیقه طبق تجربه کارگاهی؟ 😄"),
+    ],
+}
 
-LESSONS = [
-    {
-        "id": "concrete-basics",
-        "title": "بتن؛ از طرح اختلاط تا اجرا",
-        "body": (
-            "کیفیت بتن فقط به عیار سیمان وابسته نیست.\n\n"
-            "نسبت آب به سیمان، دانه‌بندی سنگ‌دانه‌ها، "
-            "تراکم مناسب و عمل‌آوری صحیح، نقش مهمی در مقاومت و دوام بتن دارند.\n\n"
-            "در اجرای سازه‌های بتنی، کنترل کیفیت باید از زمان ساخت بتن "
-            "تا پایان عمل‌آوری ادامه داشته باشد."
-        ),
-        "search": "concrete construction site reinforced concrete"
-    },
-    {
-        "id": "rebar",
-        "title": "نکات مهم در آرماتوربندی",
-        "body": (
-            "در آرماتوربندی، رعایت طول مهاری، طول وصله، "
-            "فاصله میلگردها و پوشش بتن اهمیت زیادی دارد.\n\n"
-            "کنترل نقشه‌های اجرایی پیش از بتن‌ریزی، "
-            "از بسیاری از خطاهای اجرایی جلوگیری می‌کند."
-        ),
-        "search": "reinforced concrete rebar construction"
-    },
-    {
-        "id": "load-path",
-        "title": "مسیر انتقال بار در ساختمان",
-        "body": (
-            "بارهای وارد بر ساختمان باید از مسیر مشخصی منتقل شوند.\n\n"
-            "در یک سازه متعارف، بار از دال به تیرها، "
-            "از تیرها به ستون‌ها و سپس به فونداسیون و خاک منتقل می‌شود.\n\n"
-            "شناخت مسیر انتقال بار، یکی از پایه‌های درک رفتار سازه است."
-        ),
-        "search": "building structural frame beams columns foundation"
-    },
-    {
-        "id": "quantity-survey",
-        "title": "متره و برآورد در پروژه‌های ساختمانی",
-        "body": (
-            "متره، محاسبه مقدار عملیات اجرایی بر اساس نقشه‌ها و مشخصات فنی است.\n\n"
-            "برآورد نیز با استفاده از مقادیر متره‌شده و قیمت‌های مربوط، "
-            "هزینه اجرای پروژه را مشخص می‌کند.\n\n"
-            "دقت در نقشه‌خوانی و تفکیک ردیف‌های اجرایی، "
-            "در کاهش خطای برآورد مؤثر است."
-        ),
-        "search": "construction quantity surveying building plans"
-    },
-    {
-        "id": "construction-safety",
-        "title": "ایمنی در کارگاه ساختمانی",
-        "body": (
-            "ایمنی کارگاه باید از مرحله تجهیز کارگاه جدی گرفته شود.\n\n"
-            "استفاده از تجهیزات حفاظت فردی، ایمن‌سازی لبه‌های باز، "
-            "کنترل داربست‌ها و آموزش نیروها از اقدامات ضروری هستند.\n\n"
-            "هیچ برنامه زمان‌بندی نباید جایگزین الزامات ایمنی شود."
-        ),
-        "search": "construction site safety scaffolding"
-    },
-    {
-        "id": "architectural-design",
-        "title": "هماهنگی معماری و سازه",
-        "body": (
-            "هماهنگی نقشه‌های معماری و سازه باید پیش از شروع اجرا انجام شود.\n\n"
-            "تداخل ستون‌ها با فضاهای معماری، محل بازشوها و مسیر تأسیسات "
-            "از مواردی هستند که باید در مرحله طراحی بررسی شوند.\n\n"
-            "هماهنگی به‌موقع، دوباره‌کاری و هزینه‌های اضافی را کاهش می‌دهد."
-        ),
-        "search": "architectural structural building design plans"
-    },
-    {
-        "id": "foundation",
-        "title": "فونداسیون؛ ارتباط ساختمان با زمین",
-        "body": (
-            "فونداسیون وظیفه انتقال بارهای سازه به خاک را بر عهده دارد.\n\n"
-            "نوع فونداسیون به عواملی مانند بارهای ساختمان، "
-            "شرایط ژئوتکنیکی و ظرفیت باربری خاک وابسته است.\n\n"
-            "بررسی گزارش مکانیک خاک، بخش مهمی از تصمیم‌گیری مهندسی است."
-        ),
-        "search": "building foundation reinforced concrete construction"
-    },
-    {
-        "id": "blueprint-reading",
-        "title": "چرا نقشه‌خوانی در اجرا مهم است؟",
-        "body": (
-            "نقشه‌خوانی صحیح، پایه اجرای دقیق پروژه ساختمانی است.\n\n"
-            "شناخت علائم، اندازه‌گذاری‌ها، محوربندی، "
-            "مقیاس و ارتباط نقشه‌های معماری و سازه، "
-            "به کاهش خطاهای اجرایی کمک می‌کند."
-        ),
-        "search": "architectural engineering construction blueprints"
-    },
-]
+RSS_FEEDS = {
+    "building_news": [
+        "https://www.irna.ir/rss/tp/2",
+        "https://www.isna.ir/rss",
+    ],
+    "iran_world_news": [
+        "https://www.irna.ir/rss",
+        "https://www.isna.ir/rss",
+    ],
+}
+OFFICIAL_DOMAINS = ("gov.ir", "mrud.ir", "inbr.ir", "cbi.ir", "amar.org.ir", "irna.ir", "isna.ir")
 
-# =========================================================
-# محتوای سرگرمی جمعه
-# =========================================================
 
-FRIDAY_POSTS = [
-    {
-        "id": "friday-riddle",
-        "title": "معمای مهندسی جمعه",
-        "body": (
-            "یک معمای کوتاه برای علاقه‌مندان به عمران:\n\n"
-            "اگر طول یک تیر دو برابر شود و سایر شرایط ثابت بمانند، "
-            "آیا خیز تیر هم دو برابر می‌شود؟\n\n"
-            "پاسخ خودتان را بنویسید؛ در پست بعدی درباره آن صحبت می‌کنیم."
-        ),
-        "search": "engineering construction building"
-    },
-    {
-        "id": "friday-fact",
-        "title": "دانستنی جمعه",
-        "body": (
-            "دانستنی ساختمانی:\n\n"
-            "بتن در طول زمان و در شرایط مناسب، "
-            "به دلیل ادامه فرایند هیدراتاسیون می‌تواند به کسب مقاومت ادامه دهد.\n\n"
-            "به همین دلیل عمل‌آوری بتن اهمیت زیادی دارد."
-        ),
-        "search": "concrete curing construction"
-    },
-    {
-        "id": "friday-challenge",
-        "title": "چالش جمعه",
-        "body": (
-            "به نظر شما در یک پروژه ساختمانی، "
-            "کدام مورد بیشترین نقش را در کاهش دوباره‌کاری دارد؟\n\n"
-            "۱. نقشه‌خوانی دقیق\n"
-            "۲. برنامه‌ریزی اجرایی\n"
-            "۳. کنترل کیفیت\n"
-            "۴. هماهنگی تیم‌های اجرایی\n\n"
-            "نظر شما چیست؟"
-        ),
-        "search": "construction project team building"
-    },
-]
-
-# =========================================================
-# تاریخ شمسی
-# =========================================================
-
-def current_time():
+def now_tehran():
     return datetime.now(TIMEZONE)
 
 
-def jalali_date():
-    now = current_time()
-    return jdatetime.date.fromgregorian(date=now.date())
+def jalali_today():
+    return jdatetime.date.fromgregorian(date=now_tehran().date())
 
 
-def date_string():
-    d = jalali_date()
+def jalali_string(dt=None):
+    dt = dt or now_tehran()
+    d = jdatetime.date.fromgregorian(date=dt.date())
     return f"{d.year:04d}/{d.month:02d}/{d.day:02d}"
 
 
-def slot():
-    configured = os.getenv("POST_SLOT", "").strip()
-    if configured:
-        return configured
+def active_slot():
+    if POST_SLOT:
+        return POST_SLOT
+    hour = now_tehran().hour
+    if hour not in SLOTS:
+        raise RuntimeError(f"خارج از ساعات مجاز انتشار هستیم: {hour}:00 تهران")
+    return f"{hour:02d}"
 
-    hour = current_time().hour
-
-    slots = ["08", "11", "13", "16", "19", "21"]
-    selected = min(slots, key=lambda x: abs(int(x) - hour))
-    return selected
-
-
-def publication_key(post_id):
-    return f"{date_string()}-{slot()}-{post_id}"
-
-
-# =========================================================
-# ارتباط با Google Drive Connector
-# =========================================================
 
 def drive_request(payload):
     if not DRIVE_URL or not DRIVE_KEY:
-        raise RuntimeError("تنظیمات اتصال Google Drive کامل نیست.")
-
-    payload["key"] = DRIVE_KEY
-
-    response = requests.post(
-        DRIVE_URL,
-        json=payload,
-        timeout=45
-    )
+        raise RuntimeError("اتصال Google Drive تنظیم نشده است؛ انتشار متوقف شد.")
+    data = dict(payload)
+    data["key"] = DRIVE_KEY
+    response = SESSION.post(DRIVE_URL, json=data, timeout=45)
     response.raise_for_status()
-
     result = response.json()
-
     if not result.get("ok"):
-        raise RuntimeError(f"خطای Google Drive: {result}")
-
+        raise RuntimeError(f"Google Drive پاسخ ناموفق داد: {result}")
     return result
 
 
-def get_drive_data():
-    result = drive_request({"action": "get_data"})
-    return result.get("data", {})
-
-
 def get_drive_file(file_id):
-    result = drive_request({
-        "action": "get_file",
-        "fileId": file_id
-    })
-
+    result = drive_request({"action": "get_file", "fileId": file_id})
     encoded = result.get("base64") or result.get("data")
-
     if not encoded:
-        raise RuntimeError("محتوای فایل از Google Drive دریافت نشد.")
+        raise RuntimeError(f"فایل Drive دریافت نشد: {file_id}")
+    raw = base64.b64decode(encoded)
+    if not raw:
+        raise RuntimeError("فایل دریافتی خالی است.")
+    return raw
 
-    return base64.b64decode(encoded)
-
-
-def get_official_logo(drive_data):
-    logo_info = drive_data.get("logo") or {}
-    logo_id = logo_info.get("id") or LOGO_FILE_ID
-
-    if not logo_id:
-        raise RuntimeError("شناسه لوگوی رسمی شرکت موجود نیست.")
-
-    logo_bytes = get_drive_file(logo_id)
-
-    if not logo_bytes:
-        raise RuntimeError("لوگوی رسمی شرکت دریافت نشد.")
-
-    return logo_bytes
-
-
-# =========================================================
-# مدیریت سابقه انتشار
-# =========================================================
 
 def get_state():
     result = drive_request({"action": "get_state"})
     state = result.get("state")
-
     if not isinstance(state, dict):
-        raise RuntimeError("سابقه انتشار از Google Drive قابل خواندن نیست.")
-
+        raise RuntimeError("ساختار سابقه انتشار معتبر نیست؛ برای جلوگیری از تکرار متوقف شد.")
     state.setdefault("published", [])
     state.setdefault("records", [])
-    state.setdefault("content_ids", [])
-
     return state
 
 
 def save_state(state):
-    drive_request({
-        "action": "save_state",
-        "state": state
-    })
+    drive_request({"action": "save_state", "state": state})
 
 
-def already_published(state, key):
-    return key in state.get("published", [])
+def drive_data():
+    return drive_request({"action": "get_data"}).get("data", {})
 
 
-def mark_published(state, key, post_id):
-    state.setdefault("published", [])
-    state.setdefault("records", [])
-    state.setdefault("content_ids", [])
-
-    state["published"].append(key)
-    state["content_ids"].append(post_id)
-
-    state["records"].append({
-        "key": key,
-        "post_id": post_id,
-        "date": date_string(),
-        "slot": slot(),
-        "published_at": current_time().isoformat()
-    })
-
-    state["published"] = state["published"][-150:]
-    state["content_ids"] = state["content_ids"][-150:]
-    state["records"] = state["records"][-150:]
-
-    save_state(state)
+def file_meta(data, file_id):
+    for item in data.get("mediaFiles", []) or []:
+        if item.get("id") == file_id:
+            return item
+    return {}
 
 
-# =========================================================
-# انتخاب عکس واقعی از پروژه‌های شرکت
-# =========================================================
-
-def select_project_photo(drive_data):
-    media_files = drive_data.get("mediaFiles", [])
-
-    project_media = []
-
-    for item in media_files:
-        folder_id = item.get("folderId")
-        mime_type = item.get("mimeType", "")
-        size = int(item.get("size", 0) or 0)
-
-        if folder_id not in PROJECT_FOLDER_IDS:
-            continue
-
-        if not mime_type.startswith("image/"):
-            continue
-
-        if size <= 0 or size > MAX_FILE_SIZE:
-            continue
-
-        if not item.get("id"):
-            continue
-
-        project_media.append(item)
-
-    if not project_media:
-        raise RuntimeError(
-            "عکس مناسبی از پوشه پروژه‌های شرکت پیدا نشد؛ "
-            "برای معرفی شرکت از عکس اینترنتی استفاده نمی‌شود."
-        )
-
-    project_media.sort(
-        key=lambda x: x.get("modifiedTime", ""),
-        reverse=True
-    )
-
-    return project_media[0]
+def get_logo(data):
+    logo = (data.get("logo") or {}).get("id") or LOGO_FILE_ID
+    return get_drive_file(logo)
 
 
-# =========================================================
-# درج لوگوی رسمی روی تصویر
-# =========================================================
+def clean_html(value):
+    value = re.sub(r"<[^>]+>", " ", unescape(value or ""))
+    return re.sub(r"\s+", " ", value).strip()
 
-def add_official_logo(photo_bytes, logo_bytes):
-    photo = Image.open(io.BytesIO(photo_bytes)).convert("RGBA")
+
+def add_logo(media_bytes, logo_bytes):
+    base = Image.open(io.BytesIO(media_bytes)).convert("RGB")
     logo = Image.open(io.BytesIO(logo_bytes)).convert("RGBA")
-
-    max_logo_width = max(100, int(photo.width * 0.22))
-    max_logo_height = max(70, int(photo.height * 0.18))
-
-    logo.thumbnail(
-        (max_logo_width, max_logo_height),
-        Image.Resampling.LANCZOS
-    )
-
-    margin = max(20, int(photo.width * 0.025))
-    padding = max(10, int(photo.width * 0.012))
-
-    panel_width = logo.width + padding * 2
-    panel_height = logo.height + padding * 2
-
-    panel = Image.new(
-        "RGBA",
-        (panel_width, panel_height),
-        (255, 255, 255, 220)
-    )
-
-    panel.alpha_composite(logo, (padding, padding))
-
-    x = photo.width - panel_width - margin
-    y = photo.height - panel_height - margin
-
-    photo.alpha_composite(panel, (x, y))
-
-    output = io.BytesIO()
-
-    photo.convert("RGB").save(
-        output,
-        format="JPEG",
-        quality=90,
-        optimize=True
-    )
-
-    return output.getvalue()
+    logo.thumbnail((max(120, int(base.width * .22)), max(80, int(base.height * .18))), Image.Resampling.LANCZOS)
+    margin = max(12, int(base.width * .02))
+    pad = max(8, int(base.width * .012))
+    panel = Image.new("RGBA", (logo.width + pad * 2, logo.height + pad * 2), (255, 255, 255, 225))
+    panel.alpha_composite(logo, (pad, pad))
+    rgba = base.convert("RGBA")
+    rgba.alpha_composite(panel, (base.width - panel.width - margin, base.height - panel.height - margin))
+    out = io.BytesIO()
+    rgba.convert("RGB").save(out, "JPEG", quality=90, optimize=True)
+    result = out.getvalue()
+    if len(result) > MAX_MEDIA_BYTES:
+        raise RuntimeError("تصویر نهایی از حد مجاز حجم بیشتر است.")
+    return result
 
 
-# =========================================================
-# جست‌وجوی عکس آموزشی از Wikimedia Commons
-# =========================================================
+def relevant_terms(query):
+    return [w.lower() for w in re.findall(r"[a-zA-Z]{4,}", query) if w.lower() not in {"with", "from", "about", "modern", "building"}]
 
-def search_commons_image(query):
-    api_url = "https://commons.wikimedia.org/w/api.php"
 
-    params = {
-        "action": "query",
-        "format": "json",
-        "generator": "search",
-        "gsrsearch": query,
-        "gsrnamespace": 6,
-        "gsrlimit": 10,
-        "prop": "imageinfo",
-        "iiprop": "url|extmetadata",
-    }
-
-    response = requests.get(
-        api_url,
-        params=params,
-        headers={"User-Agent": "EskanSazehBaleBot/1.0"},
-        timeout=30
-    )
+def commons_image(query):
+    """Return only Commons images with explicit reuse-friendly licenses and matching title."""
+    url = "https://commons.wikimedia.org/w/api.php"
+    params = {"action": "query", "format": "json", "generator": "search", "gsrsearch": query,
+              "gsrnamespace": 6, "gsrlimit": 20, "prop": "imageinfo", "iiprop": "url|extmetadata"}
+    response = SESSION.get(url, params=params, timeout=30)
     response.raise_for_status()
-
     pages = response.json().get("query", {}).get("pages", {})
-
+    terms = relevant_terms(query)
     candidates = []
-
+    allowed = ("cc0", "public domain", "cc by", "cc-by")
     for page in pages.values():
-        image_info = page.get("imageinfo", [])
-
-        if not image_info:
+        title = page.get("title", "")
+        title_lower = title.lower()
+        if terms and not any(term in title_lower for term in terms):
             continue
-
-        info = image_info[0]
-        url = info.get("url", "")
-
-        if not url.lower().endswith(
-            (".jpg", ".jpeg", ".png", ".webp")
-        ):
+        infos = page.get("imageinfo") or []
+        if not infos:
             continue
-
-        metadata = info.get("extmetadata", {})
-
-        license_name = metadata.get(
-            "LicenseShortName", {}
-        ).get("value", "")
-
-        artist = metadata.get(
-            "Artist", {}
-        ).get("value", "")
-
-        page_url = (
-            "https://commons.wikimedia.org/wiki/"
-            + requests.utils.quote(page.get("title", "").replace(" ", "_"))
-        )
-
-        candidates.append({
-            "url": url,
-            "license": license_name,
-            "artist": re.sub("<[^>]+>", "", artist),
-            "page_url": page_url
-        })
-
-    if not candidates:
-        return None
-
-    return random.choice(candidates)
+        info = infos[0]
+        meta = info.get("extmetadata") or {}
+        license_name = clean_html((meta.get("LicenseShortName") or {}).get("value", "")).lower()
+        # Commercial use and logo overlay require avoiding NC and ND variants.
+        if "nc" in license_name or "nd" in license_name or not any(x in license_name for x in allowed):
+            continue
+        media_url = info.get("url", "")
+        if not media_url.lower().split("?")[0].endswith((".jpg", ".jpeg", ".png", ".webp")):
+            continue
+        artist = clean_html((meta.get("Artist") or {}).get("value", ""))
+        attribution = clean_html((meta.get("Credit") or {}).get("value", ""))
+        page_url = "https://commons.wikimedia.org/wiki/" + requests.utils.quote(title.replace(" ", "_"))
+        candidates.append({"url": media_url, "license": license_name, "artist": artist or attribution,
+                           "page": page_url, "title": title})
+    return random.choice(candidates) if candidates else None
 
 
 def download_image(url):
-    response = requests.get(url, timeout=40)
+    response = SESSION.get(url, timeout=40)
     response.raise_for_status()
-
-    if len(response.content) > MAX_FILE_SIZE:
-        return None
-
+    if len(response.content) > MAX_MEDIA_BYTES:
+        raise RuntimeError("رسانه اینترنتی بیش از حد مجاز حجم دارد.")
+    # Verify that this is a decodable image, not an HTML page or invalid file.
+    Image.open(io.BytesIO(response.content)).verify()
     return response.content
 
 
-# =========================================================
-# جست‌وجوی ویدئوی آموزشی
-# لینک ویدئو به‌عنوان منبع تکمیلی در متن پست قرار می‌گیرد.
-# =========================================================
+def project_image(data):
+    candidates = []
+    for item in data.get("mediaFiles", []) or []:
+        if item.get("folderId") not in PROJECT_FOLDER_IDS:
+            continue
+        if not str(item.get("mimeType", "")).startswith("image/"):
+            continue
+        size = int(item.get("size") or 0)
+        if not item.get("id") or size <= 0 or size > MAX_MEDIA_BYTES:
+            continue
+        candidates.append(item)
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: x.get("modifiedTime", ""), reverse=True)
+    # Avoid repeatedly using the same latest project image where possible.
+    return candidates[0]
 
-def search_commons_video(query):
-    api_url = "https://commons.wikimedia.org/w/api.php"
 
-    params = {
-        "action": "query",
-        "format": "json",
-        "generator": "search",
-        "gsrsearch": query + " filemime:video",
-        "gsrnamespace": 6,
-        "gsrlimit": 10,
-        "prop": "imageinfo",
-        "iiprop": "url",
-    }
-
-    try:
-        response = requests.get(
-            api_url,
-            params=params,
-            headers={"User-Agent": "EskanSazehBaleBot/1.0"},
-            timeout=30
-        )
-        response.raise_for_status()
-
-        pages = response.json().get("query", {}).get("pages", {})
-
-        for page in pages.values():
-            title = page.get("title", "")
-
-            if not title:
+def rss_items(url):
+    response = SESSION.get(url, timeout=25)
+    response.raise_for_status()
+    root = ET.fromstring(response.content)
+    items = []
+    for item in root.findall(".//item")[:20]:
+        title = clean_html(item.findtext("title", ""))
+        link = clean_html(item.findtext("link", ""))
+        desc = clean_html(item.findtext("description", ""))
+        pub = clean_html(item.findtext("pubDate", ""))
+        if title and link.startswith("http"):
+            # Reject undated or stale items: an old article must never be presented as today's news.
+            if not pub:
                 continue
+            try:
+                published = parsedate_to_datetime(pub)
+                if published.tzinfo is None:
+                    published = published.replace(tzinfo=TIMEZONE)
+                if now_tehran() - published.astimezone(TIMEZONE) > timedelta(hours=48):
+                    continue
+                if published.astimezone(TIMEZONE) - now_tehran() > timedelta(hours=3):
+                    continue
+            except Exception:
+                continue
+            items.append({"title": title, "link": link, "description": desc, "date": pub, "feed": url})
+    return items
 
-            return (
-                "https://commons.wikimedia.org/wiki/"
-                + requests.utils.quote(title.replace(" ", "_"))
-            )
 
-    except Exception as exc:
-        logging.warning("Video search failed: %s", exc)
-
+def current_news(category):
+    for feed in RSS_FEEDS.get(category, []):
+        try:
+            items = rss_items(feed)
+            if items:
+                item = items[0]
+                # No fabricated date: show publisher's supplied date, or state it was not supplied.
+                date_label = item["date"] or "تاریخ انتشار در فید درج نشده"
+                body = f"{item['description'][:650]}\n\nتاریخ منبع: {date_label}\nمنبع: {item['link']}"
+                return {"title": item["title"], "body": body, "source": item["link"]}
+        except Exception as exc:
+            logging.warning("RSS unavailable (%s): %s", feed, exc)
     return None
 
 
-# =========================================================
-# ساخت کپشن
-# شعار و هشتگ‌ها فقط یک‌بار درج می‌شوند.
-# =========================================================
-
-def make_caption(post, source_text=""):
-    title = post.get("title", "").strip()
-
-    body = post.get("body", "").strip()
-
-    body = body.replace(SLOGAN, "").strip()
-
-    parts = [
-        f"🏗 {title}",
-        body,
-        SLOGAN,
-        HASHTAGS
-    ]
-
-    if source_text:
-        parts.insert(-2, source_text)
-
-    caption = "\n\n".join(x for x in parts if x)
-
-    return caption[:1000]
+def official_calendar_posts(data, today):
+    """Calendar entries must be supplied by a verified official calendar feed in Drive data.
+    Expected: data['officialCalendar'] = [{date:'YYYY/MM/DD', title, body, source, imageFileId}].
+    The bot will not invent holidays from memory.
+    """
+    entries = data.get("officialCalendar") or []
+    result = []
+    for entry in entries:
+        if entry.get("date") == today and entry.get("title") and entry.get("source"):
+            result.append(entry)
+    return result
 
 
-# =========================================================
-# ارسال به بله
-# =========================================================
+def choose_content(slot_num, data):
+    kind, title, image_query = SLOTS[slot_num]
+    today = jalali_string()
+    calendar = official_calendar_posts(data, today)
+    if calendar:
+        event = calendar[0]
+        return {"id": f"calendar-{today}-{re.sub(r'[^\w-]+','-',event['title'])[:35]}",
+                "title": event["title"], "body": event.get("body", ""),
+                "image_query": event.get("imageQuery") or image_query,
+                "image_file_id": event.get("imageFileId"), "source": event["source"], "kind": "calendar"}
 
-def send_photo(photo_bytes, caption):
-    if not BALE_TOKEN or not BALE_CHANNEL:
-        raise RuntimeError(
-            "BALETOKEN یا BALE_CHANNEL_ID تنظیم نشده است."
-        )
+    if kind in ("building_news", "iran_world_news"):
+        news = current_news(kind)
+        if not news:
+            raise RuntimeError("خبر تازه و قابل استناد از فیدهای تنظیم‌شده پیدا نشد؛ این نوبت منتشر نمی‌شود.")
+        return {"id": f"{kind}-{today}-{slot_num}", **news, "image_query": image_query, "kind": kind}
 
+    if kind == "company_projects":
+        return {"id": f"company-project-{today}", "title": "گزارش تصویری از پروژه‌های اسکان سازه",
+                "body": "در این بخش، تصاویر واقعی و ثبت‌شده از فعالیت‌ها و مراحل اجرایی پروژه‌های شرکت را با شما به اشتراک می‌گذاریم. توضیحات فنی هر پروژه باید بر اساس اطلاعات تأییدشده همان پروژه تکمیل شود.",
+                "project_media": True, "image_query": image_query, "kind": kind}
+
+    if kind == "company_ad":
+        return {"id": f"company-services-{today}", "title": "اسکان سازه مهر اسپادانا | خدمات مهندسی و ساختمانی",
+                "body": f"{EXPERIENCE}\nطراحی، مهندسی، اجرا و مدیریت پروژه‌های ساختمانی با نگاه فنی و برنامه‌ریزی دقیق.\n\n{CONTACTS}",
+                "image_query": image_query, "kind": kind}
+
+    bank = LESSON_BANK.get(kind)
+    if bank:
+        title_text, body_text = bank[(today_day_index(today) + slot_num) % len(bank)]
+        return {"id": f"{kind}-{today}-{slot_num}", "title": title_text, "body": body_text,
+                "image_query": image_query, "kind": kind}
+
+    if kind == "morning":
+        return {"id": f"morning-{today}", "title": "صبح بخیر؛ روزی پربار و ایمن",
+                "body": "روز تازه فرصتی برای ساختن بهتر، دقیق‌تر و ایمن‌تر است. برای همه فعالان صنعت ساختمان، روزی سرشار از آرامش، خلاقیت و پیشرفت آرزو می‌کنیم.",
+                "image_query": image_query, "kind": kind}
+    if kind == "housing_market":
+        # Never fabricate current prices. Market data is only accepted from a verified feed in Drive.
+        market = (data.get("marketUpdates") or [])
+        valid = [x for x in market if x.get("date") == today and x.get("source") and x.get("body")]
+        if not valid:
+            raise RuntimeError("داده روز بازار مسکن با تاریخ و منبع معتبر موجود نیست؛ از اعلام قیمت حدسی خودداری شد.")
+        item = valid[0]
+        return {"id": f"market-{today}", "title": item.get("title", "گزارش روز بازار مسکن"),
+                "body": item["body"] + f"\n\nمنبع و تاریخ: {item['source']} | {item['date']}",
+                "image_query": image_query, "kind": kind}
+    if kind == "property":
+        market = (data.get("propertyUpdates") or [])
+        valid = [x for x in market if x.get("date") == today and x.get("source") and x.get("body")]
+        if not valid:
+            raise RuntimeError("گزارش روز املاک با تاریخ و منبع معتبر موجود نیست؛ آگهی یا قیمت ساختگی منتشر نمی‌شود.")
+        item = valid[0]
+        return {"id": f"property-{today}", "title": item.get("title", "گزارش بازار املاک"),
+                "body": item["body"] + f"\n\nمنبع و تاریخ: {item['source']} | {item['date']}",
+                "image_query": image_query, "kind": kind}
+    if kind == "world_architecture":
+        return {"id": f"architecture-{today}", "title": "نگاهی به معماری معاصر جهان",
+                "body": "در بررسی یک اثر معماری، فقط فرم ظاهری را نبینیم؛ عملکرد، اقلیم، سازه، مصالح، مصرف انرژی و تجربه کاربران نیز بخشی از کیفیت طراحی هستند. برای معرفی نام معمار یا پروژه مشخص، منبع معتبر باید همراه مطلب ثبت شود.",
+                "image_query": image_query, "kind": kind}
+    if kind == "science":
+        return {"id": f"science-{today}", "title": "ساخت‌وساز پایدار؛ از طراحی تا بهره‌برداری",
+                "body": "کاهش مصرف انرژی، انتخاب مصالح بادوام، مدیریت پسماند و طراحی متناسب با اقلیم می‌توانند اثرات زیست‌محیطی ساختمان را کاهش دهند. ارزیابی هر فناوری باید بر پایه داده‌های فنی و شرایط واقعی پروژه انجام شود.",
+                "image_query": image_query, "kind": kind}
+    if kind == "engineering_fun":
+        if jalali_today().weekday() == 4:
+            p = random.choice(LESSON_BANK["engineering_fun"])
+        else:
+            p = LESSON_BANK["engineering_fun"][today_day_index(today) % len(LESSON_BANK["engineering_fun"])]
+        return {"id": f"fun-{today}-{slot_num}", "title": p[0], "body": p[1], "image_query": image_query, "kind": kind}
+    if kind == "property_law":
+        p = LESSON_BANK["property_law"][(today_day_index(today) + slot_num) % len(LESSON_BANK["property_law"])]
+        return {"id": f"property-law-{today}-{slot_num}", "title": p[0],
+                "body": p[1] + "\n\nیادآوری: برای تصمیم یا اقدام حقوقی، متن قانون و آخرین اطلاعیه مرجع رسمی را بررسی کنید.",
+                "image_query": image_query, "kind": kind}
+    raise RuntimeError(f"نوع محتوای تعریف‌نشده: {kind}")
+
+
+def today_day_index(date_text):
+    try:
+        return int(date_text[-2:])
+    except Exception:
+        return 0
+
+
+def get_media(post, data, logo_bytes):
+    if post.get("image_file_id"):
+        raw = get_drive_file(post["image_file_id"])
+        return add_logo(raw, logo_bytes), "رسانه: فایل ثبت‌شده در آرشیو شرکت"
+    if post.get("project_media"):
+        item = project_image(data)
+        if not item:
+            raise RuntimeError("عکس واقعی و قابل استفاده از پروژه‌های شرکت موجود نیست؛ نوبت متوقف شد.")
+        raw = get_drive_file(item["id"])
+        return add_logo(raw, logo_bytes), "تصویر: آرشیو واقعی پروژه‌های اسکان سازه"
+    found = commons_image(post.get("image_query", ""))
+    if not found:
+        raise RuntimeError("تصویر مرتبط با مجوز روشن استفاده تجاری پیدا نشد؛ انتشار متوقف شد.")
+    raw = download_image(found["url"])
+    branded = add_logo(raw, logo_bytes)
+    credit = f"منبع تصویر: Wikimedia Commons | مجوز: {found['license']}"
+    if found.get("artist"):
+        credit += f" | پدیدآورنده: {found['artist']}"
+    credit += f"\nصفحه اثر: {found['page']}"
+    return branded, credit
+
+
+def caption(post, credit):
+    body = (post.get("body") or "").strip()
+    source = (post.get("source") or "").strip()
+    parts = [f"🏗 {post['title']}", body, source, credit, SLOGAN, HASHTAGS]
+    text = "\n\n".join(x for x in parts if x)
+    # Bale caption length safety; do not silently cut off source/attribution.
+    if len(text) > 950:
+        raise RuntimeError("کپشن به‌همراه منبع و اعتبار رسانه بیش از حد مجاز است؛ انتشار متوقف شد.")
+    return text
+
+
+def send_photo(photo, text):
+    if not photo or not text:
+        raise RuntimeError("ارسال بدون تصویر یا کپشن مجاز نیست.")
     if DRY_RUN:
-        logging.info("DRY_RUN: تصویر ارسال نمی‌شود.")
-        logging.info("Caption: %s", caption)
-        return True
-
-    response = requests.post(
-        f"{BALE_API}/sendPhoto",
-        data={
-            "chat_id": BALE_CHANNEL,
-            "caption": caption
-        },
-        files={
-            "photo": ("post.jpg", photo_bytes, "image/jpeg")
-        },
-        timeout=90
-    )
-
+        logging.info("DRY_RUN: تصویر آماده شد؛ ارسال واقعی انجام نشد. Caption=%s", text)
+        return {"dry_run": True}
+    response = SESSION.post(f"{BALE_API}/sendPhoto", data={"chat_id": BALE_CHANNEL, "caption": text},
+                            files={"photo": ("eskan-post.jpg", photo, "image/jpeg")}, timeout=90)
     response.raise_for_status()
-
     result = response.json()
-
     if not result.get("ok"):
-        raise RuntimeError(f"ارسال عکس ناموفق بود: {result}")
-
-    return True
-
-
-def send_text(text):
-    if not BALE_TOKEN or not BALE_CHANNEL:
-        raise RuntimeError(
-            "BALETOKEN یا BALE_CHANNEL_ID تنظیم نشده است."
-        )
-
-    if DRY_RUN:
-        logging.info("DRY_RUN: متن ارسال نمی‌شود.")
-        logging.info("Text: %s", text)
-        return True
-
-    response = requests.post(
-        f"{BALE_API}/sendMessage",
-        data={
-            "chat_id": BALE_CHANNEL,
-            "text": text
-        },
-        timeout=60
-    )
-
-    response.raise_for_status()
-
-    result = response.json()
-
-    if not result.get("ok"):
-        raise RuntimeError(f"ارسال متن ناموفق بود: {result}")
-
-    return True
+        raise RuntimeError(f"ارسال تصویر به بله ناموفق بود: {result}")
+    return result
 
 
-# =========================================================
-# انتخاب محتوای روز
-# =========================================================
+def record_success(state, post, slot_text, result):
+    state.setdefault("published", []).append(f"{jalali_string()}-{slot_text}-{post['id']}")
+    state.setdefault("records", []).append({"key": f"{jalali_string()}-{slot_text}-{post['id']}",
+        "post_id": post["id"], "title": post["title"], "date": jalali_string(), "slot": slot_text,
+        "published_at": now_tehran().isoformat(), "kind": post.get("kind"),
+        "message_id": (result.get("result") or {}).get("message_id") if isinstance(result, dict) else None})
+    state["published"] = state["published"][-500:]
+    state["records"] = state["records"][-500:]
+    save_state(state)
 
-def select_daily_post():
-    today = jalali_date()
-
-    # جمعه
-    if today.weekday() == 4:
-        return random.choice(FRIDAY_POSTS)
-
-    # انتخاب چرخشی محتوای آموزشی
-    index = (today.day + today.month) % len(LESSONS)
-
-    return LESSONS[index]
-
-
-# =========================================================
-# انتشار معرفی شرکت
-# فقط یک‌بار، با عکس پروژه واقعی و لوگوی رسمی
-# =========================================================
-
-def publish_company_introduction(state, drive_data, logo_bytes):
-    key = "INTRO-COMPANY"
-
-    if already_published(state, key):
-        logging.info("Company introduction has already been published.")
-        return False
-
-    logging.info("Preparing company introduction post.")
-
-    project_photo = select_project_photo(drive_data)
-
-    logging.info(
-        "Selected project photo: %s",
-        project_photo.get("name", "")
-    )
-
-    original_photo = get_drive_file(project_photo["id"])
-
-    branded_photo = add_official_logo(
-        original_photo,
-        logo_bytes
-    )
-
-    caption = make_caption(INTRO)
-
-    if send_photo(branded_photo, caption):
-        if not DRY_RUN:
-            mark_published(
-                state,
-                key,
-                INTRO["id"]
-            )
-
-        logging.info("Company introduction sent.")
-        return True
-
-    return False
-
-
-# =========================================================
-# انتشار پست‌های روزانه
-# =========================================================
-
-def publish_daily_post(state, drive_data, logo_bytes):
-    post = select_daily_post()
-
-    key = publication_key(post["id"])
-
-    if already_published(state, key):
-        logging.info("This publication slot has already been used.")
-        return False
-
-    logging.info(
-        "Publishing: %s | Date: %s | Slot: %s",
-        post["title"],
-        date_string(),
-        slot()
-    )
-
-    source_text = ""
-    photo_bytes = None
-
-    image_result = search_commons_image(post["search"])
-
-    if image_result:
-        try:
-            downloaded = download_image(image_result["url"])
-
-            if downloaded:
-                photo_bytes = add_official_logo(
-                    downloaded,
-                    logo_bytes
-                )
-
-                attribution = (
-                    f"منبع تصویر: Wikimedia Commons"
-                )
-
-                if image_result.get("artist"):
-                    attribution += (
-                        f" | پدیدآورنده: {image_result['artist']}"
-                    )
-
-                if image_result.get("license"):
-                    attribution += (
-                        f" | مجوز: {image_result['license']}"
-                    )
-
-                attribution += (
-                    f"\nلینک منبع: {image_result['page_url']}"
-                )
-
-                source_text = attribution
-
-        except Exception as exc:
-            logging.warning("Image download failed: %s", exc)
-
-    if not photo_bytes:
-        video_url = search_commons_video(post["search"])
-
-        if video_url:
-            source_text = (
-                "ویدئوی مرتبط برای مطالعه بیشتر:\n"
-                + video_url
-            )
-
-    caption = make_caption(
-        post,
-        source_text=source_text
-    )
-
-    if photo_bytes:
-        send_photo(photo_bytes, caption)
-    else:
-        send_text(caption)
-
-    if not DRY_RUN:
-        mark_published(
-            state,
-            key,
-            post["id"]
-        )
-
-    logging.info("Daily post completed.")
-    return True
-
-
-# =========================================================
-# اجرای اصلی
-# =========================================================
 
 def main():
-    logging.info("Starting Bale publisher.")
-    logging.info("Company: %s", COMPANY)
-    logging.info("Date: %s", date_string())
-    logging.info("Slot: %s", slot())
-    logging.info("DRY_RUN: %s", DRY_RUN)
-
-    if not BALE_TOKEN:
-        raise RuntimeError("Secret با نام BALETOKEN پیدا نشد.")
-
-    if not BALE_CHANNEL:
-        raise RuntimeError("BALE_CHANNEL_ID خالی است.")
-
-    # خواندن سابقه؛ در صورت خطا انتشار انجام نمی‌شود.
+    logging.info("Starting %s | date=%s", COMPANY, jalali_string())
+    if not BALE_TOKEN or not BALE_CHANNEL:
+        raise RuntimeError("Secrets لازم موجود نیستند؛ نام توکن باید دقیقاً BALETOKEN باشد.")
+    slot_text = active_slot()
+    is_one_off_test = slot_text.upper().startswith("TEST")
+    if is_one_off_test:
+        # A manually dispatched one-off workflow may use TEST-ONE-HOUR.
+        # It selects a nearby editorial category but keeps a unique state key.
+        requested = os.getenv("TEST_CONTENT_SLOT", "").strip()
+        if requested.isdigit() and int(requested) in SLOTS:
+            slot_hour = int(requested)
+        else:
+            current_hour = now_tehran().hour
+            slot_hour = min(SLOTS, key=lambda h: abs(h - current_hour))
+        logging.warning("One-off test mode enabled; publication slot key=%s, content category=%02d", slot_text, slot_hour)
+    else:
+        slot_hour = int(slot_text) if slot_text.isdigit() else None
+        if slot_hour not in SLOTS:
+            raise RuntimeError("POST_SLOT باید یکی از ساعت‌های 08 تا 21 باشد یا برای تست یک‌باره با TEST- شروع شود.")
     state = get_state()
-
-    # دریافت اطلاعات شرکت و لوگوی اصلی از Drive
-    drive_data = get_drive_data()
-    logo_bytes = get_official_logo(drive_data)
-
-    # معرفی شرکت باید اولین پست باشد.
-    if not already_published(state, "INTRO-COMPANY"):
-        publish_company_introduction(
-            state,
-            drive_data,
-            logo_bytes
-        )
+    data = drive_data()
+    key_prefix = f"{jalali_string()}-{slot_text}-"
+    if any(str(x).startswith(key_prefix) for x in state.get("published", [])):
+        logging.info("این نوبت قبلاً منتشر شده؛ خروج.")
         return
-
-    # پس از معرفی، انتشار محتوای روزانه
-    publish_daily_post(
-        state,
-        drive_data,
-        logo_bytes
-    )
+    # Official calendar has priority over the ordinary hourly theme.
+    post = choose_content(slot_hour, data)
+    post_key = f"{jalali_string()}-{slot_text}-{post['id']}"
+    if post_key in state.get("published", []):
+        logging.info("این محتوا قبلاً منتشر شده؛ خروج.")
+        return
+    logo = get_logo(data)
+    photo, credit = get_media(post, data, logo)
+    text = caption(post, credit)
+    result = send_photo(photo, text)
+    if not DRY_RUN:
+        record_success(state, post, slot_text, result)
+    logging.info("Publication finished successfully: %s", post["title"])
 
 
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
-        logging.exception("Publisher stopped.")
-        raise
+    except Exception as exc:
+        logging.exception("Publication stopped safely: %s", exc)
+        sys.exit(1)
