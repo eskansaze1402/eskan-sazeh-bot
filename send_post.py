@@ -1,15 +1,11 @@
 
 # -*- coding: utf-8 -*-
-"""
-Eskan Sazeh Mehr Espadana - Bale Auto Publisher
-Python 3.11
-"""
+"""Eskan Sazeh Mehr Espadana - Bale Auto Publisher"""
 
 from __future__ import annotations
 
 import base64
 import io
-import json
 import logging
 import os
 import random
@@ -28,7 +24,7 @@ from PIL import Image
 
 
 # =========================================================
-# 1. SETTINGS
+# 1. CONFIGURATION
 # =========================================================
 
 COMPANY = "اسکان سازه مهر اسپادانا"
@@ -75,15 +71,10 @@ HASHTAGS = (
     "#ساخت_و_ساز #هوش_مصنوعی_در_ساختمان"
 )
 
-HEADERS = {
-    "User-Agent": (
-        "EskanSazehBaleBot/3.0 "
-        "(contact: eskansazemehrespadana@gmail.com)"
-    )
-}
-
 SESSION = requests.Session()
-SESSION.headers.update(HEADERS)
+SESSION.headers.update({
+    "User-Agent": "EskanSazehBaleBot/3.0"
+})
 
 BALE_API = f"https://tapi.bale.ai/bot{BALE_TOKEN}"
 
@@ -94,51 +85,38 @@ logging.basicConfig(
 
 
 # =========================================================
-# 2. PUBLISHING SCHEDULE
+# 2. PUBLISHING SLOTS
 # =========================================================
 
 SLOTS = {
     8: ("morning", "صبح بخیر و شروع روز",
-        "architecture sunrise building"),
-
+        "beautiful architecture sunrise modern building"),
     9: ("building_news", "اخبار روز صنعت ساختمان",
-        "construction engineering"),
-
+        "construction engineering urban development"),
     10: ("housing_market", "بازار مسکن تهران",
-         "Tehran apartment buildings"),
-
-    11: ("company_projects", "پروژه‌های شرکت",
-         "construction project"),
-
+         "Tehran residential apartment buildings"),
+    11: ("company_projects", "پروژه‌های اسکان سازه",
+         "real construction project building site"),
     12: ("interior", "معماری داخلی و زیباسازی خانه",
-         "interior architecture"),
-
+         "interior architecture lighting material"),
     13: ("engineering_fun", "سرگرمی و طنز مهندسی",
-         "engineering illustration"),
-
+         "architecture engineering illustration"),
     14: ("iran_world_news", "اخبار ایران و جهان",
-         "modern city architecture"),
-
-    15: ("world_architecture", "معماری جهان",
-         "iconic architecture"),
-
+         "modern city architecture skyline"),
+    15: ("world_architecture", "معماری و مهندسی جهان",
+         "iconic contemporary architecture"),
     16: ("blueprint", "آموزش نقشه‌خوانی",
-         "architectural blueprint"),
-
+         "architectural blueprint structural drawing"),
     17: ("civil_technical", "آموزش تخصصی عمران",
-         "reinforced concrete construction"),
-
-    18: ("company_ad", "معرفی خدمات شرکت",
-         "construction company"),
-
+         "reinforced concrete construction engineering"),
+    18: ("company_ad", "معرفی خدمات اسکان سازه",
+         "professional construction company building"),
     19: ("science", "تازه‌های علمی ساختمان",
          "sustainable construction technology"),
-
     20: ("property", "بازار املاک ایران",
-         "residential real estate"),
-
+         "residential real estate apartment villa"),
     21: ("property_law", "حقوق و قوانین معاملات ملک",
-         "real estate contract"),
+         "real estate contract house keys documents"),
 }
 
 
@@ -146,119 +124,57 @@ SLOTS = {
 # 3. CONTENT BANK
 # =========================================================
 
-LESSON_BANK = {
+LESSONS = {
     "blueprint": [
-        (
-            "خواندن پلان معماری از کجا شروع می‌شود؟",
-            "ابتدا عنوان و مقیاس نقشه را بررسی کنید؛ سپس "
-            "محورها، اندازه‌گذاری، نام فضاها، ضخامت دیوارها "
-            "و محل بازشوها را بخوانید. در ادامه پلان را با "
-            "نما و برش تطبیق دهید."
-        ),
-        (
-            "محورها در نقشه‌های سازه چه کاربردی دارند؟",
-            "محورها شبکه مرجع جانمایی اجزای سازه هستند. "
-            "محل ستون‌ها و تیرها نسبت به این محورها مشخص "
-            "می‌شود. تطبیق نقشه معماری و سازه پیش از اجرا "
-            "از دوباره‌کاری جلوگیری می‌کند."
-        ),
-        (
-            "تفاوت پلان، نما و برش",
-            "پلان نمای افقی ساختمان در یک تراز مشخص است؛ "
-            "نما ظاهر بیرونی ساختمان را نشان می‌دهد و برش "
-            "رابطه عمودی فضاها و اجزای ساختمان را مشخص می‌کند."
-        ),
+        ("خواندن پلان معماری از کجا شروع می‌شود؟",
+         "ابتدا عنوان و مقیاس نقشه را بررسی کنید؛ سپس محورها، اندازه‌گذاری، نام فضاها، ضخامت دیوارها و محل بازشوها را بخوانید. پلان را با نما و برش تطبیق دهید."),
+        ("محورها در نقشه‌های سازه چه کاربردی دارند؟",
+         "محورها شبکه مرجع جانمایی اجزای سازه هستند. محل ستون‌ها و تیرها نسبت به این محورها مشخص می‌شود. تطبیق نقشه معماری و سازه پیش از اجرا از دوباره‌کاری جلوگیری می‌کند."),
+        ("تفاوت پلان، نما و برش",
+         "پلان نمای افقی ساختمان در یک تراز مشخص است؛ نما ظاهر بیرونی را نشان می‌دهد و برش رابطه عمودی فضاها و اجزای ساختمان را مشخص می‌کند.")
     ],
-
     "civil_technical": [
-        (
-            "اهمیت پوشش بتن روی میلگرد",
-            "پوشش بتن به حفاظت میلگرد در برابر عوامل محیطی "
-            "و عملکرد مناسب عضو کمک می‌کند. مقدار لازم باید "
-            "بر اساس نقشه و ضوابط فنی پروژه کنترل شود."
-        ),
-        (
-            "عمل‌آوری بتن را جدی بگیریم",
-            "حفظ رطوبت و شرایط دمایی مناسب پس از بتن‌ریزی "
-            "به کسب مقاومت بتن کمک می‌کند. روش عمل‌آوری باید "
-            "با مشخصات فنی پروژه هماهنگ باشد."
-        ),
-        (
-            "مسیر انتقال بار در ساختمان",
-            "بارهای ثقلی معمولاً از دال به تیرها، سپس ستون‌ها "
-            "و دیوارهای باربر، فونداسیون و در نهایت خاک منتقل "
-            "می‌شوند."
-        ),
+        ("اهمیت پوشش بتن روی میلگرد",
+         "پوشش بتن به حفاظت میلگرد در برابر عوامل محیطی کمک می‌کند. مقدار لازم باید بر اساس نقشه و ضوابط فنی پروژه کنترل شود."),
+        ("عمل‌آوری بتن را جدی بگیریم",
+         "حفظ رطوبت و شرایط دمایی مناسب پس از بتن‌ریزی به کسب مقاومت بتن کمک می‌کند. روش عمل‌آوری باید با مشخصات فنی پروژه هماهنگ باشد."),
+        ("مسیر انتقال بار در ساختمان",
+         "بارهای ثقلی معمولاً از دال به تیرها، سپس ستون‌ها، فونداسیون و در نهایت خاک منتقل می‌شوند.")
     ],
-
     "interior": [
-        (
-            "نورپردازی لایه‌ای در فضای داخلی",
-            "برای ایجاد نور متعادل، نور عمومی، نور وظیفه‌ای "
-            "و نور تأکیدی را ترکیب کنید. شدت و رنگ نور باید "
-            "با کاربری فضا هماهنگ باشد."
-        ),
-        (
-            "انتخاب متریال؛ زیبایی همراه با دوام",
-            "در انتخاب سنگ، سرامیک و پوشش‌ها علاوه بر ظاهر، "
-            "مقاومت، جذب آب، قابلیت نظافت و شرایط نصب را "
-            "نیز بررسی کنید."
-        ),
+        ("نورپردازی لایه‌ای در فضای داخلی",
+         "نور عمومی، نور وظیفه‌ای و نور تأکیدی را ترکیب کنید. شدت و رنگ نور باید با کاربری فضا هماهنگ باشد."),
+        ("انتخاب متریال؛ زیبایی همراه با دوام",
+         "در انتخاب سنگ، سرامیک و پوشش‌ها علاوه بر ظاهر، مقاومت، جذب آب، قابلیت نظافت و شرایط نصب را بررسی کنید.")
     ],
-
-    "property_law": [
-        (
-            "پیش از امضای مبایعه‌نامه چه چیزهایی را بررسی کنیم؟",
-            "هویت و اختیار امضاکنندگان، مشخصات ملک، مدارک "
-            "مالکیت، مبلغ، شیوه پرداخت، زمان تحویل و تعهدات "
-            "طرفین باید دقیق بررسی شوند."
-        ),
-        (
-            "قرارداد اجاره؛ بندهای مهم",
-            "مدت اجاره، مبلغ ودیعه، اجاره‌بها، مشخصات ملک، "
-            "مسئولیت تعمیرات، زمان تحویل و شرایط تخلیه باید "
-            "روشن و بدون ابهام نوشته شوند."
-        ),
-        (
-            "مشارکت در ساخت؛ اهمیت پیوست‌های قرارداد",
-            "آورده طرفین، سهم‌الشرکه، زمان‌بندی، مشخصات فنی، "
-            "هزینه‌ها، ضمانت اجرا و شیوه حل اختلاف باید "
-            "در قرارداد روشن باشند."
-        ),
-        (
-            "مسئولیت مشاور املاک در تنظیم قرارداد",
-            "اطلاعات طرفین و ملک باید دقیق ثبت شود و مفاد "
-            "توافق بدون ابهام منعکس شود. مقررات صنفی روز "
-            "باید از منابع رسمی بررسی شوند."
-        ),
-    ],
-
     "engineering_fun": [
-        (
-            "معمای مهندسی",
-            "اگر نقشه معماری و سازه در محل یک ستون تطابق "
-            "نداشته باشند، آیا شروع اجرا درست است؟ خیر؛ "
-            "مغایرت باید پیش از اجرا بررسی و رفع شود."
-        ),
-        (
-            "شوخی کارگاهی",
-            "در کارگاه همه می‌گویند فقط پنج دقیقه کار دارد؛ "
-            "مهندس می‌پرسد پنج دقیقه طبق برنامه زمان‌بندی "
-            "یا طبق تجربه کارگاهی؟"
-        ),
+        ("معمای مهندسی",
+         "اگر نقشه معماری و سازه در محل یک ستون تطابق نداشته باشند، آیا شروع اجرا درست است؟ خیر؛ مغایرت باید پیش از اجرا بررسی و رفع شود."),
+        ("شوخی کارگاهی",
+         "در کارگاه همه می‌گویند فقط پنج دقیقه کار دارد؛ مهندس می‌پرسد پنج دقیقه طبق برنامه زمان‌بندی یا طبق تجربه کارگاهی؟")
     ],
+    "property_law": [
+        ("پیش از امضای مبایعه‌نامه چه چیزهایی را بررسی کنیم؟",
+         "هویت و اختیار امضاکنندگان، مشخصات ملک، مدارک مالکیت، مبلغ، شیوه پرداخت، زمان تحویل و تعهدات طرفین باید دقیق بررسی شوند."),
+        ("قرارداد اجاره؛ بندهای مهم",
+         "مدت اجاره، مبلغ ودیعه، اجاره‌بها، مشخصات ملک، مسئولیت تعمیرات، زمان تحویل و شرایط تخلیه باید روشن نوشته شوند."),
+        ("مشارکت در ساخت؛ اهمیت پیوست‌های قرارداد",
+         "آورده طرفین، سهم‌الشرکه، زمان‌بندی، مشخصات فنی، ضمانت اجرا، هزینه‌ها و شیوه حل اختلاف باید در قرارداد روشن باشند."),
+        ("مسئولیت مشاور املاک در تنظیم قرارداد",
+         "اطلاعات طرفین و ملک باید دقیق ثبت شود و مفاد توافق بدون ابهام منعکس شود. مقررات صنفی روز باید از منابع رسمی بررسی شوند.")
+    ]
 }
 
 
 RSS_FEEDS = {
     "building_news": [
         "https://www.irna.ir/rss/tp/2",
-        "https://www.isna.ir/rss",
+        "https://www.isna.ir/rss"
     ],
     "iran_world_news": [
         "https://www.irna.ir/rss",
-        "https://www.isna.ir/rss",
-    ],
+        "https://www.isna.ir/rss"
+    ]
 }
 
 
@@ -281,8 +197,8 @@ def jalali_string():
     return f"{d.year:04d}/{d.month:02d}/{d.day:02d}"
 
 
-def jalali_api_date(date_obj=None):
-    d = date_obj or jalali_today()
+def jalali_api_date(d=None):
+    d = d or jalali_today()
     return f"{d.year:04d}-{d.month:02d}-{d.day:02d}"
 
 
@@ -294,28 +210,26 @@ def active_slot():
 
     if hour not in SLOTS:
         raise RuntimeError(
-            f"خارج از ساعات مجاز انتشار هستیم: {hour}:00"
+            f"خارج از ساعات مجاز انتشار: {hour}:00"
         )
 
     return f"{hour:02d}"
 
 
-def next_jalali_month(year, month):
+def next_month(year, month):
     if month == 12:
         return year + 1, 1
     return year, month + 1
 
 
 # =========================================================
-# 5. GOOGLE DRIVE CONNECTION
-# Keep the existing Apps Script action names.
+# 5. GOOGLE DRIVE
+# Keep the existing Apps Script actions.
 # =========================================================
 
 def drive_request(payload):
     if not DRIVE_URL or not DRIVE_KEY:
-        raise RuntimeError(
-            "تنظیمات Google Drive در Secrets موجود نیست."
-        )
+        raise RuntimeError("تنظیمات Google Drive موجود نیست.")
 
     data = dict(payload)
     data["key"] = DRIVE_KEY
@@ -325,8 +239,8 @@ def drive_request(payload):
         json=data,
         timeout=HTTP_TIMEOUT
     )
-
     response.raise_for_status()
+
     result = response.json()
 
     if not result.get("ok"):
@@ -353,16 +267,13 @@ def get_drive_file(file_id):
     raw = base64.b64decode(encoded)
 
     if not raw:
-        raise RuntimeError("فایل دریافتی خالی است.")
+        raise RuntimeError("فایل Drive خالی است.")
 
     return raw
 
 
 def get_state():
-    result = drive_request({
-        "action": "get_state"
-    })
-
+    result = drive_request({"action": "get_state"})
     state = result.get("state")
 
     if not isinstance(state, dict):
@@ -384,40 +295,34 @@ def save_state(state):
 
 
 def drive_data():
-    result = drive_request({
-        "action": "get_data"
-    })
-
+    result = drive_request({"action": "get_data"})
     data = result.get("data", {})
 
     if not isinstance(data, dict):
-        raise RuntimeError("ساختار اطلاعات Drive معتبر نیست.")
+        raise RuntimeError("ساختار اطلاعات Google Drive معتبر نیست.")
 
     return data
 
 
 # =========================================================
-# 6. TIMESTAMP OFFICIAL CALENDAR API
+# 6. TIMESTAMP OFFICIAL CALENDAR
 # =========================================================
 
 def timestamp_request(endpoint, params=None):
     if not TIMESTAMP_API_KEY:
-        raise RuntimeError(
-            "TIMESTAMP_API_KEY در GitHub Secrets موجود نیست."
-        )
+        raise RuntimeError("TIMESTAMP_API_KEY تنظیم نشده است.")
 
     response = SESSION.get(
         f"{TIMESTAMP_API_URL}/{endpoint}",
         headers={
             "X-API-Key": TIMESTAMP_API_KEY,
-            "Accept": "application/json",
+            "Accept": "application/json"
         },
         params=params or {},
         timeout=HTTP_TIMEOUT
     )
 
     response.raise_for_status()
-
     result = response.json()
 
     if not result.get("success"):
@@ -428,88 +333,89 @@ def timestamp_request(endpoint, params=None):
     return result
 
 
-def fetch_timestamp_events_for_date(date_text):
-    result = timestamp_request(
-        "events",
-        {"date": date_text}
-    )
-
-    return result.get("events", [])
-
-
-def fetch_timestamp_holidays_for_date(date_text):
-    result = timestamp_request(
-        "holidays",
-        {"date": date_text}
-    )
-
-    return result.get("events", [])
-
-
-def fetch_timestamp_month(year, month):
-    result = timestamp_request(
-        "events",
-        {
-            "year": year,
-            "month": month
-        }
-    )
-
-    return result.get("events", [])
-
-
 def fetch_calendar():
     today = jalali_today()
     date_text = jalali_api_date(today)
 
-    # Daily events and holidays.
-    daily_events = fetch_timestamp_events_for_date(date_text)
-    daily_holidays = fetch_timestamp_holidays_for_date(date_text)
+    daily_events = timestamp_request(
+        "events", {"date": date_text}
+    ).get("events", [])
 
-    # Current and next month are retrieved separately.
-    # This is compatible with the monthly Free API endpoint.
-    next_year, next_month = next_jalali_month(
-        today.year,
-        today.month
+    daily_holidays = timestamp_request(
+        "holidays", {"date": date_text}
+    ).get("events", [])
+
+    # Fetch current and next month separately.
+    # This avoids using the yearly endpoint, which may require a paid plan.
+    next_year, next_month_number = next_month(
+        today.year, today.month
     )
 
-    current_month_events = fetch_timestamp_month(
-        today.year,
-        today.month
-    )
+    current_month = timestamp_request(
+        "events",
+        {"year": today.year, "month": today.month}
+    ).get("events", [])
 
-    next_month_events = fetch_timestamp_month(
-        next_year,
-        next_month
-    )
+    following_month = timestamp_request(
+        "events",
+        {"year": next_year, "month": next_month_number}
+    ).get("events", [])
 
-    # Keep future month data available in this execution's memory.
     logging.info(
         "Timestamp calendar loaded: today=%s current_month=%s next_month=%s",
         len(daily_events) + len(daily_holidays),
-        len(current_month_events),
-        len(next_month_events)
+        len(current_month),
+        len(following_month)
     )
 
+    # Only today's events are eligible for today's post.
     combined = []
     seen = set()
 
     for event in daily_events + daily_holidays:
         title = str(event.get("title", "")).strip()
-        event_date = str(event.get("jalali_date", "")).replace("-", "/")
-
         if not title:
             continue
 
-        key = (title, event_date)
+        key = (
+            title,
+            str(event.get("jalali_date", "")).replace("-", "/")
+        )
 
-        if key in seen:
-            continue
-
-        seen.add(key)
-        combined.append(event)
+        if key not in seen:
+            seen.add(key)
+            combined.append(event)
 
     return combined
+
+
+def make_calendar_post(events):
+    if not events:
+        return None
+
+    titles = []
+    for event in events:
+        title = str(event.get("title", "")).strip()
+        if title and title not in titles:
+            titles.append(title)
+
+    if not titles:
+        return None
+
+    today = jalali_string()
+
+    return {
+        "id": f"calendar-{today}",
+        "kind": "calendar",
+        "title": "مناسبت‌های امروز | " + "، ".join(titles),
+        "body": (
+            f"امروز {today}، مناسبت‌های ثبت‌شده در تقویم:\n\n"
+            + "\n".join(f"• {x}" for x in titles)
+            + "\n\nاسکان سازه مهر اسپادانا این مناسبت‌ها را گرامی می‌دارد."
+        ),
+        "image_query": " ".join(titles[:3]),
+        "source": "تقویم Timestamp | api.timestamp.ir"
+    }
 
 
 # =========================================================
@@ -517,23 +423,13 @@ def fetch_calendar():
 # =========================================================
 
 def clean_html(value):
-    value = re.sub(
-        r"<[^>]+>",
-        " ",
-        unescape(value or "")
-    )
-
+    value = re.sub(r"<[^>]+>", " ", unescape(value or ""))
     return re.sub(r"\s+", " ", value).strip()
 
 
 def add_logo(media_bytes, logo_bytes):
-    base = Image.open(
-        io.BytesIO(media_bytes)
-    ).convert("RGB")
-
-    logo = Image.open(
-        io.BytesIO(logo_bytes)
-    ).convert("RGBA")
+    base = Image.open(io.BytesIO(media_bytes)).convert("RGB")
+    logo = Image.open(io.BytesIO(logo_bytes)).convert("RGBA")
 
     logo.thumbnail(
         (
@@ -548,20 +444,13 @@ def add_logo(media_bytes, logo_bytes):
 
     panel = Image.new(
         "RGBA",
-        (
-            logo.width + padding * 2,
-            logo.height + padding * 2
-        ),
+        (logo.width + padding * 2, logo.height + padding * 2),
         (255, 255, 255, 225)
     )
 
-    panel.alpha_composite(
-        logo,
-        (padding, padding)
-    )
+    panel.alpha_composite(logo, (padding, padding))
 
     rgba = base.convert("RGBA")
-
     rgba.alpha_composite(
         panel,
         (
@@ -571,12 +460,8 @@ def add_logo(media_bytes, logo_bytes):
     )
 
     output = io.BytesIO()
-
     rgba.convert("RGB").save(
-        output,
-        "JPEG",
-        quality=90,
-        optimize=True
+        output, "JPEG", quality=90, optimize=True
     )
 
     result = output.getvalue()
@@ -592,121 +477,184 @@ def get_logo(data):
         (data.get("logo") or {}).get("id")
         or LOGO_FILE_ID
     )
-
     return get_drive_file(logo_id)
 
 
 # =========================================================
-# 8. WIKIMEDIA COMMONS - LICENSE CHECK
+# 8. WIKIMEDIA IMAGE SEARCH
 # =========================================================
 
 def commons_image(query):
-    if not query:
+    """
+    Search Commons using the subject query.
+    Accept CC0, Public Domain, CC BY and CC BY-SA.
+    Reject NonCommercial and NoDerivatives licenses.
+    """
+
+    if not query or not query.strip():
         return None
 
-    url = "https://commons.wikimedia.org/w/api.php"
+    api_url = "https://commons.wikimedia.org/w/api.php"
 
-    params = {
-        "action": "query",
-        "format": "json",
-        "generator": "search",
-        "gsrsearch": query,
-        "gsrnamespace": 6,
-        "gsrlimit": 20,
-        "prop": "imageinfo",
-        "iiprop": "url|extmetadata"
-    }
-
-    response = SESSION.get(
-        url,
-        params=params,
-        timeout=30
-    )
-
-    response.raise_for_status()
-
-    pages = response.json().get(
-        "query", {}
-    ).get("pages", {})
+    search_queries = [
+        query.strip(),
+        query.strip() + " architecture",
+        query.strip() + " building"
+    ]
 
     candidates = []
+    seen_urls = set()
 
-    for page in pages.values():
-        title = page.get("title", "")
+    for search_query in search_queries:
+        params = {
+            "action": "query",
+            "format": "json",
+            "generator": "search",
+            "gsrsearch": search_query,
+            "gsrnamespace": 6,
+            "gsrlimit": 30,
+            "prop": "imageinfo",
+            "iiprop": "url|extmetadata"
+        }
 
-        infos = page.get("imageinfo") or []
+        try:
+            response = SESSION.get(
+                api_url,
+                params=params,
+                timeout=30
+            )
+            response.raise_for_status()
 
-        if not infos:
+            pages = response.json().get(
+                "query", {}
+            ).get("pages", {})
+
+        except Exception as exc:
+            logging.warning(
+                "Wikimedia search error: %s",
+                exc
+            )
             continue
 
-        info = infos[0]
-        meta = info.get("extmetadata") or {}
+        for page in pages.values():
+            title = page.get("title", "")
+            infos = page.get("imageinfo") or []
 
-        license_name = clean_html(
-            (meta.get("LicenseShortName") or {}).get("value", "")
-        ).lower()
+            if not infos:
+                continue
 
-        normalized = license_name.replace("-", " ")
+            info = infos[0]
+            meta = info.get("extmetadata") or {}
 
-        allowed = (
-            "cc0",
-            "public domain",
-            "cc by",
+            license_name = clean_html(
+                (meta.get("LicenseShortName") or {}).get("value", "")
+            ).lower()
+
+            license_tokens = set(
+                re.split(r"[^a-z0-9]+", license_name)
+            )
+
+            # Reject non-commercial and no-derivatives licenses.
+            if "nc" in license_tokens or "nd" in license_tokens:
+                continue
+
+            is_cc0 = "cc0" in license_tokens
+            is_public_domain = (
+                "public" in license_tokens
+                and "domain" in license_tokens
+            )
+            is_cc_by = (
+                "cc" in license_tokens
+                and "by" in license_tokens
+            )
+
+            if not (is_cc0 or is_public_domain or is_cc_by):
+                continue
+
+            media_url = info.get("url", "")
+
+            if not media_url:
+                continue
+
+            if media_url in seen_urls:
+                continue
+
+            extension = media_url.lower().split("?")[0]
+
+            if not extension.endswith(
+                (".jpg", ".jpeg", ".png", ".webp")
+            ):
+                continue
+
+            width = int(info.get("width") or 0)
+            height = int(info.get("height") or 0)
+
+            if width < 400 or height < 250:
+                continue
+
+            artist = clean_html(
+                (meta.get("Artist") or {}).get("value", "")
+            )
+
+            license_url = clean_html(
+                (meta.get("LicenseUrl") or {}).get("value", "")
+            )
+
+            page_url = (
+                "https://commons.wikimedia.org/wiki/"
+                + requests.utils.quote(title.replace(" ", "_"))
+            )
+
+            candidates.append({
+                "url": media_url,
+                "title": title,
+                "license": license_name,
+                "license_url": license_url,
+                "artist": artist,
+                "page": page_url,
+                "width": width,
+                "height": height
+            })
+
+            seen_urls.add(media_url)
+
+    if not candidates:
+        logging.warning(
+            "No reusable image found for: %s",
+            query
         )
+        return None
 
-        if not any(x in normalized for x in allowed):
-            continue
+    candidates.sort(
+        key=lambda x: x["width"] * x["height"],
+        reverse=True
+    )
 
-        if "nc" in normalized or "nd" in normalized:
-            continue
+    selected = random.choice(candidates[:min(5, len(candidates))])
 
-        media_url = info.get("url", "")
+    logging.info(
+        "Wikimedia image selected: %s | %s",
+        selected["title"],
+        selected["license"]
+    )
 
-        if not media_url.lower().split("?")[0].endswith(
-            (".jpg", ".jpeg", ".png", ".webp")
-        ):
-            continue
-
-        artist = clean_html(
-            (meta.get("Artist") or {}).get("value", "")
-        )
-
-        page_url = (
-            "https://commons.wikimedia.org/wiki/"
-            + requests.utils.quote(title.replace(" ", "_"))
-        )
-
-        candidates.append({
-            "url": media_url,
-            "license": license_name,
-            "artist": artist,
-            "page": page_url,
-            "title": title
-        })
-
-    return random.choice(candidates) if candidates else None
+    return selected
 
 
 def download_image(url):
-    response = SESSION.get(
-        url,
-        timeout=HTTP_TIMEOUT
-    )
-
+    response = SESSION.get(url, timeout=HTTP_TIMEOUT)
     response.raise_for_status()
 
     if len(response.content) > MAX_MEDIA_BYTES:
         raise RuntimeError("حجم تصویر بیش از حد مجاز است.")
 
-    Image.open(
-        io.BytesIO(response.content)
-    ).verify()
+    Image.open(io.BytesIO(response.content)).verify()
 
     return response.content
 
 
 # =========================================================
-# 9. PROJECT MEDIA
+# 9. PROJECT IMAGE
 # =========================================================
 
 def project_image(data, state):
@@ -727,28 +675,27 @@ def project_image(data, state):
 
         size = int(item.get("size") or 0)
 
-        if not item.get("id"):
-            continue
-
-        if size <= 0 or size > MAX_MEDIA_BYTES:
+        if not item.get("id") or size <= 0 or size > MAX_MEDIA_BYTES:
             continue
 
         candidates.append(item)
 
-    if not candidates:
-        return None
+    unused = [
+        x for x in candidates
+        if str(x["id"]) not in used_ids
+    ]
 
-    candidates.sort(
+    if not unused:
+        raise RuntimeError(
+            "عکس جدید و استفاده‌نشده از پروژه شرکت موجود نیست."
+        )
+
+    unused.sort(
         key=lambda x: x.get("modifiedTime", ""),
         reverse=True
     )
 
-    unused = [
-        item for item in candidates
-        if str(item["id"]) not in used_ids
-    ]
-
-    return unused[0] if unused else None
+    return unused[0]
 
 
 # =========================================================
@@ -756,33 +703,19 @@ def project_image(data, state):
 # =========================================================
 
 def rss_items(url):
-    response = SESSION.get(
-        url,
-        timeout=25
-    )
-
+    response = SESSION.get(url, timeout=25)
     response.raise_for_status()
 
     root = ET.fromstring(response.content)
-
     items = []
 
     for item in root.findall(".//item")[:20]:
-        title = clean_html(
-            item.findtext("title", "")
-        )
-
-        link = clean_html(
-            item.findtext("link", "")
-        )
-
+        title = clean_html(item.findtext("title", ""))
+        link = clean_html(item.findtext("link", ""))
         description = clean_html(
             item.findtext("description", "")
         )
-
-        pub_date = clean_html(
-            item.findtext("pubDate", "")
-        )
+        pub_date = clean_html(item.findtext("pubDate", ""))
 
         if not title or not link.startswith("http") or not pub_date:
             continue
@@ -822,168 +755,117 @@ def current_news(category):
             if items:
                 item = items[0]
 
-                body = (
-                    f"{item['description'][:600]}\n\n"
-                    f"تاریخ منبع: {item['date']}\n"
-                    f"منبع: {item['link']}"
-                )
-
                 return {
                     "title": item["title"],
-                    "body": body,
+                    "body": (
+                        item["description"][:600]
+                        + f"\n\nتاریخ منبع: {item['date']}"
+                        + f"\nمنبع: {item['link']}"
+                    ),
                     "source": item["link"]
                 }
 
         except Exception as exc:
-            logging.warning(
-                "RSS error %s: %s",
-                feed,
-                exc
-            )
+            logging.warning("RSS error: %s", exc)
 
     return None
 
 
 # =========================================================
-# 11. OFFICIAL CALENDAR POST
+# 11. CONTENT SELECTION
 # =========================================================
 
-def calendar_post(events):
-    if not events:
-        return None
-
+def choose_content(slot_hour, data, events, state):
+    kind, title, image_query = SLOTS[slot_hour]
     today = jalali_string()
 
-    titles = []
-    for event in events:
-        title = str(event.get("title", "")).strip()
+    calendar = make_calendar_post(events)
 
-        if title and title not in titles:
-            titles.append(title)
-
-    if not titles:
-        return None
-
-    title_text = "مناسبت‌های امروز | " + "، ".join(titles)
-
-    body = (
-        f"امروز {today}، "
-        "این مناسبت‌ها در تقویم ثبت شده‌اند:\n\n"
-        + "\n".join(f"• {x}" for x in titles)
-        + "\n\n"
-        "اسکان سازه مهر اسپادانا این روز را گرامی می‌دارد."
+    calendar_already_posted = any(
+        str(x).startswith(f"{today}-CALENDAR-")
+        for x in state.get("published", [])
     )
 
-    # Search for an image specifically related to the event.
-    image_query = " ".join(titles[:3])
-
-    return {
-        "id": "calendar-" + today,
-        "title": title_text,
-        "body": body,
-        "image_query": image_query,
-        "kind": "calendar",
-        "source": "تقویم رسمی Timestamp"
-    }
-
-
-# =========================================================
-# 12. CONTENT SELECTION
-# =========================================================
-
-def today_day_index():
-    return jalali_today().day
-
-
-def choose_content(slot_num, data, events, state):
-    kind, title, image_query = SLOTS[slot_num]
-    today = jalali_string()
-
-    # Calendar post has priority, but only once per day.
-    calendar = calendar_post(events)
-
-    if calendar:
-        already_posted = any(
-            str(x).startswith(f"{today}-CALENDAR-")
-            for x in state.get("published", [])
+    if calendar and not calendar_already_posted:
+        calendar["state_key"] = (
+            f"{today}-CALENDAR-{calendar['id']}"
         )
-
-        if not already_posted:
-            calendar["state_key"] = f"{today}-CALENDAR-{calendar['id']}"
-            return calendar
+        return calendar
 
     if kind in ("building_news", "iran_world_news"):
         news = current_news(kind)
 
         if not news:
             raise RuntimeError(
-                "خبر تازه و قابل استناد پیدا نشد؛ انتشار متوقف شد."
+                "خبر تازه و قابل استناد پیدا نشد."
             )
 
         return {
-            "id": f"{kind}-{today}-{slot_num}",
+            "id": f"{kind}-{today}-{slot_hour}",
+            "kind": kind,
             **news,
-            "image_query": image_query,
-            "kind": kind
+            "image_query": image_query
         }
 
     if kind == "company_projects":
         return {
             "id": f"company-project-{today}",
+            "kind": kind,
             "title": "گزارش تصویری از پروژه‌های اسکان سازه",
             "body": (
                 "تصاویر واقعی و ثبت‌شده از فعالیت‌ها و مراحل "
-                "اجرایی پروژه‌های شرکت اسکان سازه مهر اسپادانا."
+                "اجرایی پروژه‌های شرکت."
             ),
-            "project_media": True,
-            "image_query": image_query,
-            "kind": kind
+            "project_media": True
         }
 
     if kind == "company_ad":
         return {
             "id": f"company-ad-{today}",
+            "kind": kind,
             "title": "اسکان سازه مهر اسپادانا | خدمات مهندسی",
             "body": (
                 f"{EXPERIENCE}\n"
                 "طراحی، مهندسی، اجرا و مدیریت پروژه‌های ساختمانی.\n\n"
                 f"{CONTACTS}"
             ),
-            "image_query": image_query,
-            "kind": kind
+            "image_query": image_query
         }
 
     if kind == "morning":
         return {
             "id": f"morning-{today}",
+            "kind": kind,
             "title": "صبح بخیر؛ روزی پربار و ایمن",
             "body": (
                 "روز تازه فرصتی برای ساختن بهتر، دقیق‌تر و ایمن‌تر است. "
-                "برای همه فعالان صنعت ساختمان، روزی سرشار از آرامش "
+                "برای همه فعالان صنعت ساختمان روزی سرشار از آرامش "
                 "و پیشرفت آرزو می‌کنیم."
             ),
-            "image_query": image_query,
-            "kind": kind
+            "image_query": image_query
         }
 
-    if kind in LESSON_BANK:
-        bank = LESSON_BANK[kind]
-
-        item = bank[
-            (today_day_index() + slot_num) % len(bank)
-        ]
+    if kind in LESSONS:
+        bank = LESSONS[kind]
+        index = (jalali_today().day + slot_hour) % len(bank)
 
         return {
-            "id": f"{kind}-{today}-{slot_num}",
-            "title": item[0],
-            "body": item[1],
-            "image_query": image_query,
-            "kind": kind
+            "id": f"{kind}-{today}-{slot_hour}",
+            "kind": kind,
+            "title": bank[index][0],
+            "body": bank[index][1],
+            "image_query": image_query
         }
 
-    if kind == "housing_market":
+    if kind in ("housing_market", "property"):
+        key = (
+            "marketUpdates"
+            if kind == "housing_market"
+            else "propertyUpdates"
+        )
+
         valid = [
-            x for x in (data.get("marketUpdates") or [])
+            x for x in (data.get(key) or [])
             if x.get("date") == today
             and x.get("source")
             and x.get("body")
@@ -991,101 +873,61 @@ def choose_content(slot_num, data, events, state):
 
         if not valid:
             raise RuntimeError(
-                "داده معتبر و تاریخ‌دار بازار مسکن موجود نیست."
+                "داده تاریخ‌دار و معتبر بازار موجود نیست؛ "
+                "قیمت ساختگی منتشر نمی‌شود."
             )
 
         item = valid[0]
 
         return {
-            "id": f"market-{today}",
-            "title": item.get("title", "گزارش بازار مسکن تهران"),
+            "id": f"{kind}-{today}",
+            "kind": kind,
+            "title": item.get("title", title),
             "body": (
                 item["body"]
                 + f"\n\nمنبع: {item['source']} | تاریخ: {item['date']}"
             ),
-            "image_query": image_query,
-            "kind": kind
-        }
-
-    if kind == "property":
-        valid = [
-            x for x in (data.get("propertyUpdates") or [])
-            if x.get("date") == today
-            and x.get("source")
-            and x.get("body")
-        ]
-
-        if not valid:
-            raise RuntimeError(
-                "داده معتبر بازار املاک موجود نیست؛ قیمت ساختگی منتشر نمی‌شود."
-            )
-
-        item = valid[0]
-
-        return {
-            "id": f"property-{today}",
-            "title": item.get("title", "گزارش بازار املاک ایران"),
-            "body": (
-                item["body"]
-                + f"\n\nمنبع: {item['source']} | تاریخ: {item['date']}"
-            ),
-            "image_query": image_query,
-            "kind": kind
+            "image_query": image_query
         }
 
     if kind == "world_architecture":
         return {
             "id": f"architecture-{today}",
+            "kind": kind,
             "title": "نگاهی به معماری معاصر جهان",
             "body": (
                 "در بررسی یک اثر معماری، عملکرد، اقلیم، سازه، "
                 "مصالح، مصرف انرژی و تجربه کاربران را نیز "
                 "در کنار فرم ظاهری بررسی کنیم."
             ),
-            "image_query": image_query,
-            "kind": kind
+            "image_query": image_query
         }
 
     if kind == "science":
         return {
             "id": f"science-{today}",
-            "title": "ساخت‌وساز پایدار؛ از طراحی تا بهره‌برداری",
+            "kind": kind,
+            "title": "ساخت‌وساز پایدار",
             "body": (
                 "کاهش مصرف انرژی، انتخاب مصالح بادوام، مدیریت "
-                "پسماند و طراحی متناسب با اقلیم می‌توانند "
-                "اثر زیست‌محیطی ساختمان را کاهش دهند."
+                "پسماند و طراحی متناسب با اقلیم از موضوعات "
+                "مهم ساخت‌وساز پایدار هستند."
             ),
-            "image_query": image_query,
-            "kind": kind
+            "image_query": image_query
         }
 
     raise RuntimeError(
-        f"محتوای تعریف‌نشده برای ساعت {slot_num}"
+        f"محتوای تعریف‌نشده برای ساعت {slot_hour}"
     )
 
 
 # =========================================================
-# 13. MEDIA SELECTION
+# 12. MEDIA SELECTION
 # =========================================================
 
 def get_media(post, data, state, logo_bytes):
-    if post.get("image_file_id"):
-        raw = get_drive_file(post["image_file_id"])
-
-        return (
-            add_logo(raw, logo_bytes),
-            "رسانه: آرشیو شرکت",
-            post["image_file_id"]
-        )
-
     if post.get("project_media"):
         item = project_image(data, state)
-
-        if not item:
-            raise RuntimeError(
-                "عکس جدید و استفاده‌نشده از پروژه شرکت موجود نیست."
-            )
-
         raw = get_drive_file(item["id"])
 
         return (
@@ -1100,15 +942,18 @@ def get_media(post, data, state, logo_bytes):
 
     if not found:
         raise RuntimeError(
-            "تصویر مرتبط با مجوز روشن پیدا نشد؛ انتشار متوقف شد."
+            "تصویر مرتبط با مجوز قابل‌قبول پیدا نشد؛ "
+            "انتشار بدون تصویر ممنوع است."
         )
 
     raw = download_image(found["url"])
     branded = add_logo(raw, logo_bytes)
 
     credit = (
-        f"منبع تصویر: Wikimedia Commons | "
+        f"منبع تصویر: Wikimedia Commons\n"
+        f"عنوان اثر: {found['title']}\n"
         f"مجوز: {found['license']}\n"
+        f"لینک مجوز: {found['license_url']}\n"
         f"صفحه اثر: {found['page']}"
     )
 
@@ -1119,7 +964,7 @@ def get_media(post, data, state, logo_bytes):
 
 
 # =========================================================
-# 14. CAPTION
+# 13. CAPTION AND BALE
 # =========================================================
 
 def caption(post, credit):
@@ -1132,21 +977,15 @@ def caption(post, credit):
         HASHTAGS
     ]
 
-    text = "\n\n".join(
-        x for x in parts if x
-    )
+    result = "\n\n".join(x for x in parts if x)
 
-    if len(text) > 950:
+    if len(result) > 950:
         raise RuntimeError(
             "کپشن بیش از حد مجاز است؛ انتشار متوقف شد."
         )
 
-    return text
+    return result
 
-
-# =========================================================
-# 15. BALE PHOTO PUBLISHING
-# =========================================================
 
 def send_photo(photo, text):
     if not photo or not text:
@@ -1155,10 +994,7 @@ def send_photo(photo, text):
         )
 
     if DRY_RUN:
-        logging.info(
-            "DRY_RUN enabled. No real publication."
-        )
-
+        logging.info("DRY_RUN فعال است؛ ارسال واقعی انجام نشد.")
         return {"dry_run": True}
 
     response = SESSION.post(
@@ -1168,36 +1004,33 @@ def send_photo(photo, text):
             "caption": text
         },
         files={
-            "photo": (
-                "eskan-post.jpg",
-                photo,
-                "image/jpeg"
-            )
+            "photo": ("eskan-post.jpg", photo, "image/jpeg")
         },
         timeout=90
     )
 
     response.raise_for_status()
-
     result = response.json()
 
     if not result.get("ok"):
         raise RuntimeError(
-            f"Bale publication failed: {result}"
+            f"ارسال به بله ناموفق بود: {result}"
         )
 
     return result
 
 
 # =========================================================
-# 16. SAVE PUBLICATION HISTORY
+# 14. PUBLICATION HISTORY
 # =========================================================
 
 def record_success(state, post, slot_text, result, media_id=None):
     today = jalali_string()
 
     if post.get("kind") == "calendar":
-        key = post.get("state_key") or f"{today}-CALENDAR-{post['id']}"
+        key = post.get("state_key") or (
+            f"{today}-CALENDAR-{post['id']}"
+        )
     else:
         key = f"{today}-{slot_text}-{post['id']}"
 
@@ -1226,7 +1059,7 @@ def record_success(state, post, slot_text, result, media_id=None):
 
 
 # =========================================================
-# 17. MAIN
+# 15. MAIN
 # =========================================================
 
 def main():
@@ -1250,8 +1083,7 @@ def main():
 
     if slot_text.upper().startswith("TEST"):
         requested = os.getenv(
-            "TEST_CONTENT_SLOT",
-            ""
+            "TEST_CONTENT_SLOT", ""
         ).strip()
 
         if requested.isdigit() and int(requested) in SLOTS:
@@ -1263,34 +1095,31 @@ def main():
                 key=lambda h: abs(h - current_hour)
             )
     else:
+        if not slot_text.isdigit():
+            raise RuntimeError("POST_SLOT نامعتبر است.")
+
         slot_hour = int(slot_text)
 
         if slot_hour not in SLOTS:
-            raise RuntimeError(
-                "POST_SLOT باید ساعت 08 تا 21 باشد."
-            )
+            raise RuntimeError("ساعت انتشار باید بین 08 تا 21 باشد.")
 
-    # Persistent state and company data.
     state = get_state()
     data = drive_data()
 
     today = jalali_string()
-
-    slot_key_prefix = f"{today}-{slot_text}-"
+    slot_prefix = f"{today}-{slot_text}-"
 
     if any(
-        str(x).startswith(slot_key_prefix)
+        str(x).startswith(slot_prefix)
         for x in state.get("published", [])
     ):
-        logging.info(
-            "This publishing slot has already been completed."
-        )
+        logging.info("این نوبت قبلاً منتشر شده است.")
         return
 
-    # Load official calendar.
+    # Load official events.
     events = fetch_calendar()
 
-    # Select content.
+    # Select content; today's calendar event has priority once per day.
     post = choose_content(
         slot_hour,
         data,
@@ -1298,11 +1127,12 @@ def main():
         state
     )
 
-    # Check duplicate content.
-    if post.get("kind") == "calendar":
-        if post["state_key"] in state.get("published", []):
-            logging.info("Today's calendar post already published.")
-            return
+    if (
+        post.get("kind") == "calendar"
+        and post.get("state_key") in state.get("published", [])
+    ):
+        logging.info("مناسبت امروز قبلاً منتشر شده است.")
+        return
 
     logo = get_logo(data)
 
@@ -1315,10 +1145,7 @@ def main():
 
     text = caption(post, credit)
 
-    result = send_photo(
-        photo,
-        text
-    )
+    result = send_photo(photo, text)
 
     if not DRY_RUN:
         record_success(
@@ -1338,7 +1165,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-
     except Exception as exc:
         logging.exception(
             "Publication stopped safely: %s",
