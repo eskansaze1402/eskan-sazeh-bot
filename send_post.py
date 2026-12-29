@@ -485,7 +485,12 @@ def get_logo(data):
 # =========================================================
 
 def commons_image(query):
-    """Find a topic-relevant Wikimedia Commons image with reusable license."""
+    """Find a relevant Wikimedia Commons image with a reusable license.
+
+    Uses the Commons list=search endpoint first, then fetches image metadata
+    by pageid. This is more reliable than combining generator=search with
+    imageinfo in one request. Search failures are logged explicitly.
+    """
     if not query or not str(query).strip():
         return None
 
@@ -496,15 +501,15 @@ def commons_image(query):
     profiles = [
         (("موسیقی", "موسیقی ایرانی", "روز ملی موسیقی"),
          [
-             '"Persian music"', '"Iranian music"',
-             '"Persian musical instrument"', '"Iranian musical instrument"',
-             'tar instrument', 'setar instrument', 'santur instrument',
-             'daf instrument', 'Persian traditional music concert',
-             'Iranian traditional musicians'
+             "Persian music", "Iranian music", "Persian musical instruments",
+             "Iranian traditional musicians", "Persian traditional music concert",
+             "tar instrument", "setar instrument", "santur instrument",
+             "daf instrument", "ney instrument", "kamancheh instrument",
+             "traditional Persian musicians"
          ],
-         ("music", "musical", "musician", "instrument", "concert",
-          "orchestra", "performer", "traditional", "folk", "tar",
-          "setar", "santur", "santoor", "ney", "kamancheh", "oud", "daf")),
+         ("music", "musical", "musician", "instrument", "concert", "orchestra",
+          "performer", "traditional", "folk", "tar", "setar", "santur",
+          "santoor", "ney", "kamancheh", "oud", "daf", "persian", "iranian")),
         (("معماری", "معماری جهان"),
          ["Iranian architecture", "contemporary architecture building",
           "modern architectural design"],
@@ -547,80 +552,113 @@ def commons_image(query):
     search_queries = list(dict.fromkeys(search_queries))
     candidates = []
     seen_urls = set()
-    stats = {"pages": 0, "license_rejected": 0, "size_rejected": 0,
-             "irrelevant": 0, "accepted": 0}
+    stats = {
+        "search_requests": 0, "search_results": 0, "metadata_pages": 0,
+        "api_errors": 0, "license_rejected": 0, "size_rejected": 0,
+        "irrelevant": 0, "accepted": 0
+    }
 
     for search_query in search_queries:
-        params = {
-            "action": "query", "format": "json", "generator": "search",
-            "gsrsearch": search_query, "gsrnamespace": 6, "gsrlimit": 50,
-            "prop": "imageinfo", "iiprop": "url|extmetadata", "iiurlwidth": 1600
+        search_params = {
+            "action": "query", "format": "json", "list": "search",
+            "srsearch": search_query, "srnamespace": 6, "srlimit": 30
         }
         try:
-            response = SESSION.get(api_url, params=params, timeout=30)
+            stats["search_requests"] += 1
+            response = SESSION.get(api_url, params=search_params, timeout=30)
             response.raise_for_status()
-            pages = response.json().get("query", {}).get("pages", {})
+            search_data = response.json()
+            if search_data.get("error"):
+                stats["api_errors"] += 1
+                logging.warning("Wikimedia API search error for '%s': %s",
+                                search_query, search_data["error"])
+                continue
+            search_results = search_data.get("query", {}).get("search", [])
+            stats["search_results"] += len(search_results)
         except Exception as exc:
-            logging.warning("Wikimedia search error for '%s': %s", search_query, exc)
+            stats["api_errors"] += 1
+            logging.warning("Wikimedia search request failed for '%s': %s",
+                            search_query, exc)
             continue
 
-        for page in pages.values():
-            stats["pages"] += 1
-            title = page.get("title", "")
-            infos = page.get("imageinfo") or []
-            if not infos:
-                continue
-            info = infos[0]
-            meta = info.get("extmetadata") or {}
-            license_name = clean_html(
-                (meta.get("LicenseShortName") or {}).get("value", "")
-            ).lower()
-            license_tokens = set(re.split(r"[^a-z0-9]+", license_name))
+        pageids = [str(item.get("pageid")) for item in search_results if item.get("pageid")]
+        if not pageids:
+            continue
 
-            # Reuse only CC0, Public Domain, or Creative Commons BY-family licenses.
-            if "nc" in license_tokens or "nd" in license_tokens:
-                stats["license_rejected"] += 1
-                continue
-            is_cc0 = "cc0" in license_tokens
-            is_public_domain = "public" in license_tokens and "domain" in license_tokens
-            is_cc_by = "cc" in license_tokens and "by" in license_tokens
-            if not (is_cc0 or is_public_domain or is_cc_by):
-                stats["license_rejected"] += 1
-                continue
-
-            media_url = info.get("url", "")
-            if not media_url or media_url in seen_urls:
-                continue
-            extension = media_url.lower().split("?")[0]
-            if not extension.endswith((".jpg", ".jpeg", ".png", ".webp")):
+        for offset in range(0, len(pageids), 50):
+            metadata_params = {
+                "action": "query", "format": "json",
+                "pageids": "|".join(pageids[offset:offset + 50]),
+                "prop": "imageinfo", "iiprop": "url|extmetadata", "iiurlwidth": 1600
+            }
+            try:
+                response = SESSION.get(api_url, params=metadata_params, timeout=30)
+                response.raise_for_status()
+                metadata_data = response.json()
+                if metadata_data.get("error"):
+                    stats["api_errors"] += 1
+                    logging.warning("Wikimedia image metadata error: %s", metadata_data["error"])
+                    continue
+                pages = metadata_data.get("query", {}).get("pages", {})
+            except Exception as exc:
+                stats["api_errors"] += 1
+                logging.warning("Wikimedia metadata request failed: %s", exc)
                 continue
 
-            width = int(info.get("width") or 0)
-            height = int(info.get("height") or 0)
-            if width < 300 or height < 200:
-                stats["size_rejected"] += 1
-                continue
+            for page in pages.values():
+                stats["metadata_pages"] += 1
+                title = page.get("title", "")
+                infos = page.get("imageinfo") or []
+                if not infos:
+                    continue
+                info = infos[0]
+                meta = info.get("extmetadata") or {}
+                license_name = clean_html(
+                    (meta.get("LicenseShortName") or {}).get("value", "")
+                ).lower()
+                license_tokens = set(re.split(r"[^a-z0-9]+", license_name))
 
-            description = clean_html((meta.get("ImageDescription") or {}).get("value", ""))
-            object_name = clean_html((meta.get("ObjectName") or {}).get("value", ""))
-            searchable_text = f"{title} {description} {object_name}".lower()
-            relevance_score = 0
-            if relevance_terms:
+                if "nc" in license_tokens or "nd" in license_tokens:
+                    stats["license_rejected"] += 1
+                    continue
+                is_cc0 = "cc0" in license_tokens
+                is_public_domain = "public" in license_tokens and "domain" in license_tokens
+                is_cc_by = "cc" in license_tokens and "by" in license_tokens
+                if not (is_cc0 or is_public_domain or is_cc_by):
+                    stats["license_rejected"] += 1
+                    continue
+
+                media_url = info.get("url", "")
+                if not media_url or media_url in seen_urls:
+                    continue
+                extension = media_url.lower().split("?")[0]
+                if not extension.endswith((".jpg", ".jpeg", ".png", ".webp")):
+                    continue
+
+                width = int(info.get("width") or 0)
+                height = int(info.get("height") or 0)
+                if width < 300 or height < 200:
+                    stats["size_rejected"] += 1
+                    continue
+
+                description = clean_html((meta.get("ImageDescription") or {}).get("value", ""))
+                object_name = clean_html((meta.get("ObjectName") or {}).get("value", ""))
+                searchable_text = f"{title} {description} {object_name}".lower()
                 relevance_score = sum(1 for term in relevance_terms if term in searchable_text)
-                if relevance_score == 0:
+                if relevance_terms and relevance_score == 0:
                     stats["irrelevant"] += 1
                     continue
 
-            artist = clean_html((meta.get("Artist") or {}).get("value", ""))
-            license_url = clean_html((meta.get("LicenseUrl") or {}).get("value", ""))
-            page_url = "https://commons.wikimedia.org/wiki/" + requests.utils.quote(title.replace(" ", "_"))
-            candidates.append({
-                "url": media_url, "title": title, "license": license_name,
-                "license_url": license_url, "artist": artist, "page": page_url,
-                "width": width, "height": height, "relevance": relevance_score
-            })
-            seen_urls.add(media_url)
-            stats["accepted"] += 1
+                artist = clean_html((meta.get("Artist") or {}).get("value", ""))
+                license_url = clean_html((meta.get("LicenseUrl") or {}).get("value", ""))
+                page_url = "https://commons.wikimedia.org/wiki/" + requests.utils.quote(title.replace(" ", "_"))
+                candidates.append({
+                    "url": media_url, "title": title, "license": license_name,
+                    "license_url": license_url, "artist": artist, "page": page_url,
+                    "width": width, "height": height, "relevance": relevance_score
+                })
+                seen_urls.add(media_url)
+                stats["accepted"] += 1
 
     if not candidates:
         logging.warning(
