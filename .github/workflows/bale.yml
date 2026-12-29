@@ -1,13 +1,13 @@
+
 name: Bale Auto Post
 
 on:
   schedule:
-    # Tehran is UTC+03:30. Runs daily from 08:00 through 21:00 Tehran time.
     - cron: '30 4-17 * * *'
   workflow_dispatch:
     inputs:
       slot:
-        description: 'Optional Tehran publication slot (leave empty for current hour)'
+        description: 'Optional Tehran publication slot'
         required: false
         type: string
 
@@ -21,12 +21,14 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+
     env:
       BALETOKEN: ${{ secrets.BALETOKEN }}
       BALE_CHANNEL_ID: ${{ secrets.BALE_CHANNEL_ID }}
       DRIVE_WEB_APP_URL: ${{ secrets.DRIVE_WEB_APP_URL }}
       DRIVE_CONNECTOR_KEY: ${{ secrets.DRIVE_CONNECTOR_KEY }}
+      TIMESTAMP_API_KEY: ${{ secrets.TIMESTAMP_API_KEY }}
       DRY_RUN: 'false'
       POST_SLOT: ${{ inputs.slot }}
 
@@ -34,7 +36,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -45,16 +47,36 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Validate required secrets
+      - name: Validate secrets
         run: |
           python - <<'PY'
           import os
-          required = ['BALETOKEN', 'BALE_CHANNEL_ID', 'DRIVE_WEB_APP_URL', 'DRIVE_CONNECTOR_KEY']
-          missing = [name for name in required if not os.getenv(name)]
+
+          required = [
+              'BALETOKEN',
+              'BALE_CHANNEL_ID',
+              'DRIVE_WEB_APP_URL',
+              'DRIVE_CONNECTOR_KEY'
+          ]
+
+          missing = [
+              name for name in required
+              if not os.getenv(name)
+          ]
+
           if missing:
-              raise SystemExit('Missing GitHub Secrets: ' + ', '.join(missing))
+              raise SystemExit(
+                  'Missing GitHub Secrets: ' +
+                  ', '.join(missing)
+              )
+
           print('Required secrets are configured.')
+
+          if os.getenv('TIMESTAMP_API_KEY'):
+              print('Calendar API key is configured.')
+          else:
+              print('Calendar API key is not configured.')
           PY
 
-      - name: Publish one hourly post
+      - name: Publish scheduled post
         run: python send_post.py
